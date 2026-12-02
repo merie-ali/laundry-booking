@@ -23,6 +23,8 @@ const CONFIG = {
   PIN_PROPERTY: 'ADMIN_PIN',  // Script property holding the first admin PIN (never put the PIN in code)
   SHEET_BOOKINGS: 'Bookings',
   SHEET_SETTINGS: 'Settings',
+  SHEET_RESIDENTS: 'Residents',
+  RESIDENTS_PER_ROOM: 2,      // Registered names per room (the sheet can be edited to exceed it)
   FAIL_LIMIT_USER: 8,         // Failed attempts per room before a temporary lockout
   FAIL_LIMIT_ADMIN: 5,        // Failed admin PIN attempts before a temporary lockout
   LOCK_SECONDS: 600           // Lockout duration (10 minutes)
@@ -32,6 +34,9 @@ const ST_ACTIVE = 'Active';
 const ST_CANCELLED = 'Cancelled';
 const DOW_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const COL = { ID: 0, DATE: 1, DAY: 2, START: 3, END: 4, ROOM: 5, NAME: 6, CREATED: 7, STATUS: 8 };
+const RES_COL = { ID: 0, ROOM: 1, NAME: 2, REGISTERED: 3, SOURCE: 4 };
+const SRC_STUDENT = 'student';
+const SRC_ADMIN = 'admin';
 const MSG_INVALID_ROOM = 'Invalid room number. Valid rooms: 001-044, 101-144, 201-244, 301-344, 401-444.';
 
 // ---------------------------------------------------------------------------
@@ -48,6 +53,7 @@ function doGet() {
 function setupSheets() {
   getBookingsSheet_();
   getSettingsSheet_();
+  getResidentsSheet_();
   Logger.log('Ready: ' + getSS_().getUrl());
 }
 
@@ -133,7 +139,7 @@ function bookSlot(req) {
       // Text format keeps dates/room numbers from being auto-converted by Sheets
       rng.setNumberFormats([['@', '@', '@', '0', '0', '@', '@', '@', '@']]);
       rng.setValues([[
-        Utilities.getUuid().replace(/-/g, '').slice(0, 8),
+        newId_(),
         date,
         DOW_EN[dowOf_(date)],
         start,
@@ -412,7 +418,8 @@ function getSettingsSheet_() {
       ['floorHours', '2,2,2,2,2', 'Slot length (2 or 4 hours) for floors 0,1,2,3,4 in order (floor 0 = rooms 001-044). Edit from the admin panel.'],
       ['slotHours', '2', 'Fallback slot length (2 or 4) for a floor that has no valid entry in floorHours'],
       ['blockedRaw', '', 'Rooms not allowed to book. Separate with commas or new lines; ranges like 101-110 are allowed.'],
-      ['adminPin', '', 'Admin panel PIN. Empty = use the ' + CONFIG.PIN_PROPERTY + ' script property. Set from the admin panel.']
+      ['adminPin', '', 'Admin panel PIN. Empty = use the ' + CONFIG.PIN_PROPERTY + ' script property. Set from the admin panel.'],
+      ['registration', 'open', 'open = new students register at their first booking; closed = only the admin adds names.']
     ];
     sh.getRange(2, 1, rows.length, 3).setNumberFormat('@').setValues(rows);
     sh.setFrozenRows(1);
@@ -428,7 +435,8 @@ function readSettings_() {
   return {
     floorHours: parseFloorHours_(map.floorHours, fallback),
     blockedRaw: map.blockedRaw == null ? '' : String(map.blockedRaw),
-    adminPin: map.adminPin == null || String(map.adminPin) === '' ? propertyPin_() : String(map.adminPin)
+    adminPin: map.adminPin == null || String(map.adminPin) === '' ? propertyPin_() : String(map.adminPin),
+    registration: String(map.registration == null ? '' : map.registration).trim().toLowerCase() === 'closed' ? 'closed' : 'open'
   };
 }
 
@@ -486,6 +494,53 @@ function readBookings_() {
 function setBookingStatus_(row, status) {
   getBookingsSheet_().getRange(row, COL.STATUS + 1).setNumberFormat('@').setValue(status);
 }
+
+function getResidentsSheet_() {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(CONFIG.SHEET_RESIDENTS);
+  if (!sh) {
+    sh = ss.insertSheet(CONFIG.SHEET_RESIDENTS);
+    sh.getRange(1, 1, 1, 5).setValues([['ID', 'Room', 'Name', 'Registered', 'Source']]);
+    sh.getRange(1, 1, 1, 5).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+/** The admin may paste a roster into the sheet, so IDs and dates can be missing. */
+function readResidents_() {
+  const sh = getResidentsSheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const tz = getSS_().getSpreadsheetTimeZone();
+  const vals = sh.getRange(2, 1, last - 1, 5).getValues();
+  const out = [];
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    const room = padRoom_(normalizeDigits_(r[RES_COL.ROOM]).trim());
+    const name = cleanName_(r[RES_COL.NAME]);
+    if (!isValidRoom_(room) || !name) continue;
+    const reg = r[RES_COL.REGISTERED];
+    out.push({
+      row: i + 2,
+      id: String(r[RES_COL.ID]).trim(),
+      room: room,
+      name: name,
+      registered: reg instanceof Date ? Utilities.formatDate(reg, tz, 'yyyy-MM-dd HH:mm') : String(reg).trim(),
+      source: String(r[RES_COL.SOURCE]).trim() === SRC_STUDENT ? SRC_STUDENT : SRC_ADMIN
+    });
+  }
+  return out;
+}
+
+function addResident_(room, name, source) {
+  const sh = getResidentsSheet_();
+  const rng = sh.getRange(sh.getLastRow() + 1, 1, 1, 5);
+  rng.setNumberFormat('@');
+  rng.setValues([[newId_(), room, name, Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd HH:mm'), source]]);
+}
+
+function newId_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 8); }
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -610,6 +665,16 @@ function nameKey_(s) {
     .replace(/\u0649/g, '\u064A')
     .replace(/\u0629/g, '\u0647')
     .split(/\s+/).filter(Boolean).sort().join(' ');
+}
+
+function residentsOfRoom_(residents, room) {
+  return residents.filter(function (r) { return r.room === room; });
+}
+
+/** The registered resident of a room matching a typed name, or null. */
+function findResident_(residents, room, name) {
+  const key = nameKey_(name);
+  return residentsOfRoom_(residents, room).filter(function (r) { return nameKey_(r.name) === key; })[0] || null;
 }
 
 /**

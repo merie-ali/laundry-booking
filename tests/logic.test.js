@@ -404,4 +404,36 @@ console.log('Admin PIN not set up');
   });
 }
 
+console.log('Residents registry (storage)');
+{
+  const { ctx, sheets } = S();
+  ctx.setupSheets();
+  t('setupSheets creates the Residents sheet', () => assert.deepEqual(sheets['Residents'].data[0], ['ID', 'Room', 'Name', 'Registered', 'Source']));
+  t('registration is open by default', () => {
+    assert.equal(sheets['Settings'].data.find(r => r[0] === 'registration')[1], 'open');
+    assert.equal(ctx.readSettings_().registration, 'open');
+  });
+  t('a hand-edited "Closed" cell is understood', () => {
+    sheets['Settings'].data.find(r => r[0] === 'registration')[1] = ' Closed ';
+    assert.equal(ctx.readSettings_().registration, 'closed');
+  });
+  t('an added resident is stored as text', () => {
+    ctx.addResident_('001', 'Ground One', 'student');
+    const row = sheets['Residents'].data[1];
+    assert.strictEqual(row[1], '001'); assert.equal(row[2], 'Ground One'); assert.equal(row[4], 'student'); assert.ok(row[0] && row[3]);
+  });
+  t('a pasted roster (no ID or date, numeric or Arabic-digit rooms) is read; bad rows are ignored', () => {
+    sheets['Residents'].data.push(['', 5, 'Pasted Number'], ['', '٢١٥', 'Arabic Digits'], ['', '999', 'Bad Room'], ['', '216', '  '], ['', '', '']);
+    const list = ctx.readResidents_();
+    assert.deepEqual(list.map(r => r.room + ':' + r.name), ['001:Ground One', '005:Pasted Number', '215:Arabic Digits']);
+    assert.equal(list[1].source, 'admin');
+  });
+  t('a resident is found by room and name key only', () => {
+    const list = ctx.readResidents_();
+    assert.equal(ctx.findResident_(list, '215', 'digits  ARABIC').name, 'Arabic Digits');
+    assert.equal(ctx.findResident_(list, '216', 'Arabic Digits'), null);
+    assert.equal(ctx.residentsOfRoom_(list, '215').length, 1);
+  });
+}
+
 console.log(`\nDone: ${pass} tests passed` + (process.exitCode ? ' - there are failures' : ''));
