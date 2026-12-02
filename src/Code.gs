@@ -35,6 +35,102 @@ const COL = { ID: 0, DATE: 1, DAY: 2, START: 3, END: 4, ROOM: 5, NAME: 6, CREATE
 const MSG_INVALID_ROOM = 'Invalid room number. Valid rooms: 001-044, 101-144, 201-244, 301-344, 401-444.';
 
 // ---------------------------------------------------------------------------
+// Entry points
+// ---------------------------------------------------------------------------
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle(siteName_() ? 'Laundry Booking \u00B7 ' + siteName_() : 'Laundry Booking')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/** Run once manually from the editor: grants permissions and creates the sheets. */
+function setupSheets() {
+  getBookingsSheet_();
+  getSettingsSheet_();
+  Logger.log('Ready: ' + getSS_().getUrl());
+}
+
+// ---------------------------------------------------------------------------
+// Public API (called from the browser via google.script.run)
+// ---------------------------------------------------------------------------
+
+/**
+ * Schedule for the bookable weeks: { room } (optional).
+ * Each floor has its own laundry room and its own slot length, so the slot grid (and which slots are
+ * taken) depends on the room's floor: only bookings of that floor are shown.
+ * Without a room the weeks/days are returned with empty slot lists (needsRoom = true).
+ */
+function getSchedule(req) {
+  return safe_(function () {
+    req = req || {};
+    const room = normalizeDigits_(req.room).trim();
+    if (room && !isValidRoom_(room)) return fail_(MSG_INVALID_ROOM);
+    const out = buildSchedule_(room || null);
+    out.site = siteName_();
+    return out;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Schedule builder
+// ---------------------------------------------------------------------------
+
+/** room = null -> weeks and days only (no slots); otherwise the grid for the room's floor. */
+function buildSchedule_(room) {
+  const settings = readSettings_();
+  const hours = room ? hoursForRoom_(settings, room) : null;
+  const active = readBookings_().filter(isActive_);
+  const now = nowInfo_();
+  const starts = hours ? slotStarts_(hours) : [];
+  const ws0 = baseWeekStart_(now.today);
+  const weeks = [];
+
+  for (let w = 0; w < CONFIG.WEEKS_AHEAD; w++) {
+    const ws = addDays_(ws0, 7 * w);
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const date = addDays_(ws, i);
+      const dow = dowOf_(date);
+      if (CONFIG.OFF_DAYS.indexOf(dow) >= 0) continue;
+      // Only the bookings of the room's own floor (each floor has its own laundry room)
+      const dayBookings = !room ? [] : active.filter(function (b) { return b.date === date && sameFloor_(b.room, room); });
+      const slots = starts.map(function (s) {
+        const e = s + hours;
+        const hit = dayBookings.filter(function (b) { return b.start < e && b.end > s; })[0];
+        let status = 'free';
+        if (isPast_(date, s, now)) status = 'past';
+        else if (hit) status = 'taken';
+        return { start: s, end: e, status: status, room: hit ? hit.room : null };
+      });
+      days.push({ date: date, dow: dow, isToday: date === now.today, slots: slots });
+    }
+    weeks.push({ start: ws, end: addDays_(ws, 5), days: days });
+  }
+
+  // Note: the blocked-rooms list and booker names are never sent to the browser
+  return {
+    ok: true,
+    needsRoom: !room,
+    room: room || null,
+    slotHours: hours,                                // slot length of the room's floor (null without a room)
+    roomLimit: hours ? CONFIG.WEEKLY_HOURS / hours : null,   // bookings per room per week
+    personLimit: CONFIG.MAX_PER_PERSON_WEEK,         // bookings per student per week
+    openHour: CONFIG.OPEN_HOUR,
+    closeHour: CONFIG.CLOSE_HOUR,
+    today: now.today,
+    weeks: weeks
+  };
+}
+
+function publicBooking_(b, now) {
+  return {
+    id: b.id, date: b.date, dow: dowOf_(b.date), start: b.start, end: b.end,
+    canCancel: !isPast_(b.date, b.start, now)
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Storage (Google Sheets)
 // ---------------------------------------------------------------------------
 
