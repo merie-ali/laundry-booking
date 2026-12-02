@@ -78,7 +78,11 @@ function getSchedule(req) {
   });
 }
 
-/** Book a slot: { room, name, date: 'yyyy-MM-dd', start: hour } */
+/**
+ * Book a slot: { room, name, date: 'yyyy-MM-dd', start: hour, confirmRegistration? }
+ * The name must be registered for the room. A new student who can still register gets
+ * { ok: false, needsConfirmation: true, room, name } (nothing is saved) until confirmRegistration is true.
+ */
 function bookSlot(req) {
   return safe_(function () {
     req = req || {};
@@ -133,6 +137,20 @@ function bookSlot(req) {
       }
       if (used + hours > CONFIG.WEEKLY_HOURS) return fail_(roomMsg);
 
+      // Resident check comes last, so nobody confirms a registration for a slot that cannot be booked.
+      // No lockout here: anyone could lock a room out by failing on purpose.
+      const residents = readResidents_();
+      const resident = findResident_(residents, room, name);
+      if (!resident) {
+        if (settings.registration !== 'open' || residentsOfRoom_(residents, room).length >= CONFIG.RESIDENTS_PER_ROOM) {
+          return fail_(notRegisteredMsg_(room));
+        }
+        if (!isFullName_(name)) return fail_('Please enter your full name (first and last name).');
+        if (req.confirmRegistration !== true) return { ok: false, needsConfirmation: true, room: room, name: name };
+        addResident_(room, name, SRC_STUDENT);   // only reached when every booking check has passed
+      }
+      const bookedName = resident ? resident.name : name;
+
       const sh = getBookingsSheet_();
       const row = sh.getLastRow() + 1;
       const rng = sh.getRange(row, 1, 1, 9);
@@ -145,7 +163,7 @@ function bookSlot(req) {
         start,
         end,
         room,
-        name,
+        bookedName,
         Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd HH:mm'),
         ST_ACTIVE
       ]]);
@@ -675,6 +693,14 @@ function residentsOfRoom_(residents, room) {
 function findResident_(residents, room, name) {
   const key = nameKey_(name);
   return residentsOfRoom_(residents, room).filter(function (r) { return nameKey_(r.name) === key; })[0] || null;
+}
+
+/** Required when a student registers: at least a first and a last name. */
+function isFullName_(name) { return nameKey_(name).split(' ').length >= 2; }
+
+/** The same refusal for a full room, closed registration and a wrong name; registered names stay private. */
+function notRegisteredMsg_(room) {
+  return 'This name is not registered for room ' + room + '. Check the spelling of your full name, or ask the admin.';
 }
 
 /**

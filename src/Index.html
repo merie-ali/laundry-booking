@@ -341,6 +341,20 @@ button{cursor:pointer;border:0;background:none}
   </div>
 </div>
 
+<!-- First registration: check the details before they are locked -->
+<div class="modal" id="mVerify">
+  <div class="panel" role="alertdialog" aria-modal="true">
+    <div class="grab"></div>
+    <h2>Please check your details</h2>
+    <p class="sum">Room <b id="vRoom"></b> · <b id="vName"></b></p>
+    <p class="hint" style="margin-bottom:18px">Make sure your room number and full name are correct. Once you confirm, they are locked to you and cannot be changed later unless you ask the admin directly.</p>
+    <div class="btn-row">
+      <button class="btn primary" id="vYes">Confirm and book</button>
+      <button class="btn ghost" id="vNo">Go back</button>
+    </div>
+  </div>
+</div>
+
 <!-- Generic confirmation dialog -->
 <div class="modal" id="mConfirm">
   <div class="panel" role="alertdialog" aria-modal="true">
@@ -444,7 +458,7 @@ button{cursor:pointer;border:0;background:none}
     if (!document.querySelector('.modal.open')) document.body.classList.remove('lock');
   }
   document.querySelectorAll('.modal').forEach(function (m) {
-    m.addEventListener('mousedown', function (e) { if (e.target === m && m.id !== 'mConfirm') closeModal('#' + m.id); });
+    m.addEventListener('mousedown', function (e) { if (e.target === m && m.id !== 'mConfirm' && m.id !== 'mVerify') closeModal('#' + m.id); });
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') document.querySelectorAll('.modal.open').forEach(function (m) { closeModal('#' + m.id); });
@@ -652,9 +666,9 @@ button{cursor:pointer;border:0;background:none}
     state.pending = { room: state.room, date: day.date, start: start, dow: day.dow, hours: h };
     $('#bookSum').innerHTML = '<b>Room ' + esc(state.room) + '</b> · ' + DOW[day.dow] + ', ' + dm(day.date) + ' · <span class="t">' + range(start, start + h) + '</span> · ' + durText(h);
     $('#bName').value = state.saved.name || '';
-    $('#bHint').textContent = h === 4
+    $('#bHint').textContent = 'Use your full name (first and last name). ' + (h === 4
       ? 'Each room can book one slot per week.'
-      : 'Each student can book one slot per week. Please use the same name every time.';
+      : 'Each student can book one slot per week.');
     $('#bookErr').className = 'form-err';
     openModal('#mBook');
     setTimeout(function () { $('#bName').focus(); }, 280);
@@ -684,7 +698,16 @@ button{cursor:pointer;border:0;background:none}
     }
   });
 
-  function submitBooking() {
+  // The server asks for this before it registers a new student; "Go back" returns to the booking dialog
+  function verifyDetails(room, name) {
+    $('#vRoom').textContent = room;
+    $('#vName').textContent = name;
+    openModal('#mVerify');
+    $('#vNo').onclick = function () { closeModal('#mVerify'); $('#bName').focus(); };
+    $('#vYes').onclick = function () { closeModal('#mVerify'); submitBooking(true); };
+  }
+
+  function submitBooking(confirmed) {
     if (state.busy || !state.pending) return;
     var p = state.pending;
     var name = cleanSpaces($('#bName').value);
@@ -692,7 +715,12 @@ button{cursor:pointer;border:0;background:none}
     $('#bookErr').className = 'form-err';
 
     setBusy(true, '#bGo', 'Booking…');
-    api('bookSlot', { room: p.room, name: name, date: p.date, start: p.start }).then(function (res) {
+    api('bookSlot', { room: p.room, name: name, date: p.date, start: p.start, confirmRegistration: confirmed === true }).then(function (res) {
+      if (res.needsConfirmation) {
+        // skip it if the student closed the booking dialog while waiting
+        if (state.pending === p && $('#mBook').classList.contains('open')) verifyDetails(res.room, res.name);
+        return;
+      }
       if (!res.ok) {
         showErr('#bookErr', res.error);
         if (res.refresh) loadSchedule(false);
@@ -708,7 +736,7 @@ button{cursor:pointer;border:0;background:none}
       showErr('#bookErr', NO_SERVER);
     }).then(function () { setBusy(false, '#bGo', 'Confirm booking'); });
   }
-  $('#bGo').addEventListener('click', submitBooking);
+  $('#bGo').addEventListener('click', function () { submitBooking(); });
   $('#bName').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitBooking(); });
 
   function setBusy(v, sel, txt) {
