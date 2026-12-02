@@ -361,5 +361,292 @@ button{cursor:pointer;border:0;background:none}
 
 <div class="toast" id="toast" role="status"></div>
 
+<script>
+(function () {
+  'use strict';
+
+  var DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var WEEK_LABELS = ['This week', 'Next week', 'In 2 weeks', 'In 3 weeks'];
+  var ROOM_HELP = 'Invalid room number. Valid rooms: 001-044, 101-144, 201-244, 301-344, 401-444.';
+  var NO_SERVER = 'Could not reach the server. Please try again.';
+
+  // state.room = the room typed at the top of the booking screen ('' until it is a valid room number)
+  var state = { data: null, room: '', week: 0, day: null, pending: null, saved: { room: '', name: '' }, admin: null, busy: false };
+  var schedSeq = 0;   // lets us ignore schedule responses that arrive after a newer request
+
+  // ───────── Helpers ─────────
+  function $(s) { return document.querySelector(s); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function hh(h) { return pad(h) + ':00'; }
+  function range(s, e) { return hh(s) + ' – ' + hh(e); }
+  // "2026-11-23" -> "23 Nov"
+  function dm(date) { var p = date.split('-'); return +p[2] + ' ' + MONTHS[+p[1] - 1]; }
+  function dayNum(date) { return String(+date.slice(8)); }
+  function durText(h) { return h === 4 ? '4 hours' : '2 hours'; }
+  function floorLabel(f) { return f === 0 ? 'Ground floor' : 'Floor ' + f; }
+  function floorRooms(f) { return f + '01 – ' + f + '44'; }
+
+  // Converts Arabic-Indic / Persian digits to ASCII so room numbers typed on any keyboard work.
+  var AR_DIGITS = new RegExp('[' + String.fromCharCode(0x0660) + '-' + String.fromCharCode(0x0669) + ']', 'g');
+  var FA_DIGITS = new RegExp('[' + String.fromCharCode(0x06F0) + '-' + String.fromCharCode(0x06F9) + ']', 'g');
+  function normDigits(s) {
+    return String(s || '')
+      .replace(AR_DIGITS, function (d) { return String(d.charCodeAt(0) - 0x0660); })
+      .replace(FA_DIGITS, function (d) { return String(d.charCodeAt(0) - 0x06F0); });
+  }
+  function validRoom(s) {
+    if (!/^\d{3}$/.test(s)) return false;
+    var f = +s[0], n = +s.slice(1);
+    return f >= 0 && f <= 4 && n >= 1 && n <= 44;
+  }
+  function cleanSpaces(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+
+  // Promise wrapper around google.script.run
+  function api(fn, payload) {
+    return new Promise(function (resolve, reject) {
+      if (typeof google === 'undefined' || !google.script || !google.script.run) { reject(new Error('no-backend')); return; }
+      var r = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { reject(e); });
+      if (payload === undefined) r[fn](); else r[fn](payload);
+    });
+  }
+
+  var toastTimer;
+  function toast(msg, kind) {
+    var t = $('#toast');
+    t.textContent = msg;
+    t.className = 'toast show ' + (kind || '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 3600);
+  }
+
+  function loadSaved() {
+    try {
+      var j = JSON.parse(localStorage.getItem('laundryBooking') || '{}');
+      state.saved = { room: String(j.room || ''), name: String(j.name || '') };
+    } catch (e) { /* storage unavailable */ }
+  }
+  function storeSaved(room, name) {
+    state.saved = { room: room, name: name };
+    try { localStorage.setItem('laundryBooking', JSON.stringify(state.saved)); } catch (e) { /* ignore */ }
+  }
+
+  // ───────── Modals ─────────
+  function openModal(id) {
+    $('#toast').classList.remove('show');   // don't let an old toast cover the dialog
+    $(id).classList.add('open');
+    document.body.classList.add('lock');
+  }
+  function closeModal(id) {
+    $(id).classList.remove('open');
+    if (!document.querySelector('.modal.open')) document.body.classList.remove('lock');
+  }
+  document.querySelectorAll('.modal').forEach(function (m) {
+    m.addEventListener('mousedown', function (e) { if (e.target === m && m.id !== 'mConfirm') closeModal('#' + m.id); });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') document.querySelectorAll('.modal.open').forEach(function (m) { closeModal('#' + m.id); });
+  });
+  document.querySelectorAll('[data-close]').forEach(function (b) {
+    b.addEventListener('click', function () { closeModal('#' + b.closest('.modal').id); });
+  });
+
+  // Custom confirm dialog (the browser's confirm() is blocked inside the Apps Script iframe)
+  function confirmDialog(title, text) {
+    return new Promise(function (resolve) {
+      $('#cTitle').textContent = title;
+      $('#cText').textContent = text;
+      openModal('#mConfirm');
+      function done(v) {
+        $('#cYes').onclick = null; $('#cNo').onclick = null;
+        closeModal('#mConfirm');
+        resolve(v);
+      }
+      $('#cYes').onclick = function () { done(true); };
+      $('#cNo').onclick = function () { done(false); };
+    });
+  }
+
+  // ───────── Schedule ─────────
+  // The slot grid depends on the floor of state.room, so the room is sent with every request.
+  // first = true -> show a skeleton and pick the first day with free time again.
+  function loadSchedule(first) {
+    var seq = ++schedSeq;
+    if (first) renderSkeleton();
+    return api('getSchedule', { room: state.room }).then(function (res) {
+      if (seq !== schedSeq) return;
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Error');
+      applySchedule(res, first);
+    }).catch(function (e) {
+      if (seq !== schedSeq) return;
+      if (first || !state.data) renderLoadError(e);
+      else toast('Could not refresh the schedule', 'bad');
+    });
+  }
+
+  function applySchedule(res, pick) {
+    var hadGrid = !!state.data && !state.data.needsRoom;
+    state.data = res;
+    var site = $('#siteName');
+    if (site && res.site && site.textContent !== res.site) {
+      site.textContent = res.site; site.hidden = false;
+      document.title = 'Laundry Booking \u00B7 ' + res.site;
+    }
+    var okDay = false;
+    if (!pick && state.week < res.weeks.length) {
+      okDay = res.weeks[state.week].days.some(function (d) { return d.date === state.day; });
+    }
+    if (pick || !hadGrid || !okDay) pickDefault();
+    render();
+  }
+
+  // The room was cleared or edited: keep the weeks and days but drop the slots.
+  function applyNoRoom() {
+    if (!state.data) return;
+    schedSeq++;   // ignore any response still in flight for the previous room
+    var d = JSON.parse(JSON.stringify(state.data));
+    d.needsRoom = true; d.room = null; d.slotHours = null; d.roomLimit = null;
+    d.weeks.forEach(function (w) { w.days.forEach(function (day) { day.slots = []; }); });
+    state.data = d;
+    pickDefault();
+    render();
+  }
+
+  // Select the first day that still has upcoming slots (without a room: the first day from today on)
+  function pickDefault() {
+    var weeks = state.data.weeks, today = state.data.today, noGrid = !!state.data.needsRoom;
+    for (var w = 0; w < weeks.length; w++) {
+      for (var i = 0; i < weeks[w].days.length; i++) {
+        var d = weeks[w].days[i];
+        var ok = noGrid ? d.date >= today : d.slots.some(function (s) { return s.status !== 'past'; });
+        if (ok) { state.week = w; state.day = d.date; return; }
+      }
+    }
+    state.week = 0; state.day = weeks[0].days[0].date;
+  }
+
+  function currentDay() {
+    var w = state.data.weeks[state.week];
+    for (var i = 0; i < w.days.length; i++) if (w.days[i].date === state.day) return w.days[i];
+    return w.days[0];
+  }
+
+  function render() {
+    renderRoomNote(); renderInfo(); renderWeeks(); renderDays(); renderSlots();
+  }
+
+  // Small status line next to the room field
+  function renderRoomNote() {
+    var n = $('#roomNote'), typed = $('#gRoom').value, d = state.data;
+    if (state.room && d && !d.needsRoom && d.room === state.room) {
+      n.className = 'rnote ok';
+      n.innerHTML = '<b>' + floorLabel(+state.room[0]) + '</b> · ' + d.slotHours + '-hour slots';
+    } else if (state.room) {
+      n.className = 'rnote';
+      n.textContent = 'Loading your slots…';
+    } else if (typed.length === 3) {
+      n.className = 'rnote bad';
+      n.textContent = ROOM_HELP;
+    } else {
+      n.className = 'rnote';
+      n.textContent = 'Enter your 3-digit room number to see the slots for your floor.';
+    }
+  }
+
+  function renderInfo() {
+    var d = state.data;
+    var clock = '<span class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>' + hh(d.openHour) + ' – ' + hh(d.closeHour) + '</span></span>';
+    var html, rule;
+    if (d.needsRoom) {
+      html = clock + '<span class="chip">Closed on Sundays</span>';
+      rule = 'The slot length and booking limits depend on your floor.';
+    } else {
+      var is4 = d.slotHours === 4;
+      html = clock + '<span class="chip">Closed on Sundays</span>' +
+        '<span class="chip acc">' + (is4 ? '4-hour slots · 1 per room' : '2-hour slots · 1 per student') + '</span>';
+      rule = is4
+        ? 'Each room can book one 4-hour slot per week.'
+        : 'Each student can book one 2-hour slot per week (two per room).';
+    }
+    $('#info').innerHTML = '<div class="chips">' + html + '</div>' +
+      '<small>' + rule + ' Weeks start on Monday, and limits reset every Monday.</small>';
+  }
+
+  function renderWeeks() {
+    // If today is Sunday the first bookable week starts tomorrow, so call it "Next week"
+    var offset = state.data.weeks[0].start > state.data.today ? 1 : 0;
+    $('#weeks').innerHTML = state.data.weeks.map(function (w, i) {
+      return '<button class="seg-btn' + (i === state.week ? ' on' : '') + '" data-w="' + i + '"><b>' + (WEEK_LABELS[i + offset] || 'Later') + '</b><small>' + dm(w.start) + ' – ' + dm(w.end) + '</small></button>';
+    }).join('');
+    document.querySelectorAll('#weeks .seg-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.week = +b.dataset.w;
+        var days = state.data.weeks[state.week].days;
+        var pick = days.filter(function (d) { return d.slots.some(function (s) { return s.status !== 'past'; }); })[0] || days[0];
+        state.day = pick.date;
+        render();
+      });
+    });
+  }
+
+  function renderDays() {
+    var w = state.data.weeks[state.week];
+    $('#days').innerHTML = w.days.map(function (d) {
+      var free = d.slots.some(function (s) { return s.status === 'free'; });
+      var allPast = d.slots.length > 0 && d.slots.every(function (s) { return s.status === 'past'; });
+      return '<button class="day' + (d.date === state.day ? ' on' : '') + (allPast ? ' past' : '') + (d.isToday ? ' today' : '') + '" data-d="' + d.date + '">' +
+        '<span>' + DOW_SHORT[d.dow] + '</span><b>' + dayNum(d.date) + '</b><i class="pip' + (free || !d.slots.length ? '' : ' none') + '"' + (d.slots.length ? '' : ' hidden') + '></i></button>';
+    }).join('');
+    document.querySelectorAll('#days .day').forEach(function (b) {
+      b.addEventListener('click', function () { state.day = b.dataset.d; renderDays(); renderSlots(); });
+    });
+  }
+
+  function renderSlots() {
+    var day = currentDay();
+    var freeCount = day.slots.filter(function (s) { return s.status === 'free'; }).length;
+    var noGrid = !!state.data.needsRoom;
+    $('#dayTitle').innerHTML =
+      '<h2>' + DOW[day.dow] + ' <span style="color:var(--muted);font-weight:500;font-size:15px">' + dm(day.date) + '</span>' + (day.isToday ? '<em>Today</em>' : '') + '</h2>' +
+      (noGrid ? '' : '<span>' + (freeCount ? freeCount + (freeCount === 1 ? ' slot available' : ' slots available') : 'No slots available') + '</span>');
+
+    if (noGrid) {
+      $('#slots').innerHTML = '<div class="empty">Enter your room number above to see the available slots.</div>';
+      return;
+    }
+
+    $('#slots').innerHTML = day.slots.map(function (s) {
+      var mine = s.status === 'taken' && s.room && state.room && s.room === state.room;
+      var cls = mine ? 'mine' : s.status;
+      var label = s.status === 'free' ? 'Available' : s.status === 'past' ? 'Ended' : mine ? 'Yours · Room ' + esc(s.room) : 'Booked · Room ' + esc(s.room);
+      return '<button class="slot ' + cls + '" data-s="' + s.start + '"' + (s.status === 'free' ? '' : ' disabled') + '>' +
+        '<span class="time">' + range(s.start, s.end) + '</span>' +
+        '<span class="state"><i class="dot"></i>' + label + '</span></button>';
+    }).join('');
+
+    document.querySelectorAll('#slots .slot.free').forEach(function (b) {
+      b.addEventListener('click', function () { openBooking(day, +b.dataset.s); });
+    });
+  }
+
+  function renderSkeleton() {
+    var s = '';
+    for (var i = 0; i < 8; i++) s += '<div class="slot skel"></div>';
+    $('#slots').innerHTML = s;
+  }
+
+  function renderLoadError(e) {
+    var msg = e && e.message === 'no-backend'
+      ? 'This page only works once it is deployed as an Apps Script web app.'
+      : 'Could not load the schedule. Check your connection and try again.';
+    $('#slots').innerHTML = '<div class="err">' + msg + '<br><br><button class="btn ghost sm" id="retry">Retry</button></div>';
+    var r = $('#retry');
+    if (r) r.onclick = function () { loadSchedule(true); };
+  }
+
+})();
+</script>
 </body>
 </html>
