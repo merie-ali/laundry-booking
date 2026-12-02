@@ -30,16 +30,19 @@ Run `npm test` before every commit. Set `CHROME_PATH` to use an existing Chrome/
 - **Slot length is set per floor** by the admin (`floorHours` setting, e.g. `2,2,4,4,2`). This is an A/B test of 2-hour vs 4-hour slots. Fixed grids: 2h starts at 7, 9, ..., 21; 4h starts at 7, 11, 15, 19.
 - Weekly limits follow the floor's mode. 2h floor: 1 slot per student (identified by room + name) and 2 per room. 4h floor: 1 slot per room. The room allowance is counted in hours (4 per week), so it survives a mode change.
 - The admin can block rooms (list/ranges). The blocked list and booker names are never sent to the browser; the public schedule exposes only the room number of a taken slot.
+- **Only registered names can book** (`RESIDENTS_PER_ROOM = 2` per room). A new student registers with a full name (two words or more) at the first successful booking, after confirming it; afterwards only the admin changes it. The `registration` setting (`open` / `closed`) controls self-registration. Booking, My bookings and cancellation all match room + name against the registry; the booking is stored under the registered name. One refusal message covers a full room, closed registration and a wrong name. Registered names are only sent to an authenticated admin.
+- Name matching (`nameKey_`) ignores case, extra spaces, word order, Arabic diacritics and alef variants.
 - The slot grid depends on the room, so the page is room-first: the room field at the top calls `getSchedule({ room })`; the booking dialog only asks for the name.
 
 ## Data (Google Sheet, text-formatted cells)
 
 - `Bookings`: ID, Date (`yyyy-MM-dd` text), Day, From, To, Room, Name, Created, Status (`Active` / `Cancelled`).
-- `Settings` (key/value): `floorHours`, `slotHours` (fallback for floors without a valid `floorHours` entry), `blockedRaw`, `adminPin` (empty by default; then the PIN comes from the `ADMIN_PIN` script property, and with neither set the admin API refuses every PIN). There is no default PIN in the code.
+- `Residents`: ID, Room, Name, Registered, Source (`student` / `admin`). Rows may be pasted by hand without ID or date.
+- `Settings` (key/value): `registration`, `floorHours`, `slotHours` (fallback for floors without a valid `floorHours` entry), `blockedRaw`, `adminPin` (empty by default; then the PIN comes from the `ADMIN_PIN` script property, and with neither set the admin API refuses every PIN). There is no default PIN in the code.
 
 ## Server API (`google.script.run`)
 
-`getSchedule({room?})`, `bookSlot({room,name,date,start})`, `getMyBookings({room,name})`, `cancelMyBooking({id,room,name})`, `adminLogin(pin)`, `adminSaveSettings({pin,floorHours,blockedRaw})`, `adminCancel({pin,id})`, `adminChangePin({pin,newPin})`, `setupSheets()`. All return `{ ok: true, ... }` or `{ ok: false, error, refresh }` (`refresh: true` tells the page to reload the schedule).
+`getSchedule({room?})`, `bookSlot({room,name,date,start,confirmRegistration?})`, `getMyBookings({room,name})`, `cancelMyBooking({id,room,name})`, `adminLogin(pin)`, `adminSaveSettings({pin,floorHours,blockedRaw,registration?})`, `adminAddResident({pin,room,name})`, `adminUpdateResident({pin,id,room,name})`, `adminDeleteResident({pin,id})`, `adminCancel({pin,id})`, `adminChangePin({pin,newPin})`, `setupSheets()`. All return `{ ok: true, ... }` or `{ ok: false, error, refresh }` (`refresh: true` tells the page to reload the schedule). `bookSlot` may instead return `{ ok: false, needsConfirmation: true, room, name }`, with nothing saved.
 
 ## Conventions and gotchas
 
@@ -50,7 +53,7 @@ Run `npm test` before every commit. Set `CHROME_PATH` to use an existing Chrome/
 - Everything that changes bookings runs inside `withLock_` (LockService) and re-checks the rules on the server; the browser is never trusted.
 - Apps Script has no modules: all `.gs` files share one global scope. Top-level `const` is turned into `var` by the test mock only.
 - Public error messages must not reveal private data (booker names, blocked rooms).
-- Keep the test hooks stable: `tests/ui.test.js` relies on element IDs in `Index.html` (`#gRoom`, `#roomNote`, `#days`, `#slots`, `#mBook`, `#bName`, `#bGo`, `#tabMine`, `#mineList`, `#btnAdmin`, `#aPin`, `#aFloors`, `#aBlocked`, `#aSave`, ...). If you rename one, update the test in the same commit.
+- Keep the test hooks stable: `tests/ui.test.js` relies on element IDs in `Index.html` (`#gRoom`, `#roomNote`, `#days`, `#slots`, `#mBook`, `#bName`, `#bGo`, `#tabMine`, `#mineList`, `#btnAdmin`, `#aPin`, `#aFloors`, `#aBlocked`, `#aSave`, `#mVerify`, `#vYes`, `#vNo`, `#aReg`, `#aResRoom`, `#aResName`, `#aResAdd`, `#aResList`, ...). If you rename one, update the test in the same commit.
 
 ## Git workflow
 
@@ -63,6 +66,6 @@ Run `npm test` before every commit. Set `CHROME_PATH` to use an existing Chrome/
 
 The owner currently pastes `src/` into the Apps Script editor (see README) or uses clasp (`clasp push`, then `clasp deploy --deploymentId <id>` to keep the same URL). After a deploy, run `setupSheets` once if the sheets are new.
 
-## Planned work
+## Design notes
 
-- `docs/features/resident-verification.md` - registry of residents (two names per room) so that a booking is only accepted when the name matches a name registered for that room, with a confirmation message at first registration and admin tools to edit it. Read it fully before starting.
+- `docs/features/resident-verification.md` - design of the resident registry (implemented).
