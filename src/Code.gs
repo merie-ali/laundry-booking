@@ -209,6 +209,111 @@ function cancelMyBooking(req) {
 }
 
 // ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
+function adminLogin(pin) {
+  return safe_(function () {
+    const g = adminGuard_(pin);
+    if (g) return g;
+    return adminState_(pin);
+  });
+}
+
+/**
+ * { pin, floorHours: [h0, h1, h2, h3, h4], blockedRaw: 'text listing the blocked rooms' }
+ * floorHours[i] = slot length (2 or 4 hours) for floor i (floor 0 = rooms 001-044).
+ */
+function adminSaveSettings(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    const floors = floorCount_();
+    const fh = Array.isArray(req.floorHours) ? req.floorHours.map(Number) : [];
+    if (fh.length !== floors || fh.some(function (h) { return h !== 2 && h !== 4; })) {
+      return fail_('Please choose a slot length (2 or 4 hours) for every floor.');
+    }
+    const raw = String(req.blockedRaw == null ? '' : req.blockedRaw).slice(0, 4000);
+    const parsed = parseBlocked_(raw);
+
+    return withLock_(function () {
+      writeSetting_('floorHours', fh.join(','));
+      writeSetting_('blockedRaw', raw);
+      const st = adminState_(req.pin);
+      st.blockedCount = Object.keys(parsed.set).length;
+      st.ignored = parsed.invalid;
+      return st;
+    });
+  });
+}
+
+/** { pin, id } */
+function adminCancel(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    return withLock_(function () {
+      const b = readBookings_().filter(function (x) { return isActive_(x) && x.id === String(req.id || ''); })[0];
+      if (!b) return fail_('This booking does not exist or was already cancelled.');
+      setBookingStatus_(b.row, ST_CANCELLED);
+      return adminState_(req.pin);
+    });
+  });
+}
+
+/** { pin, newPin } */
+function adminChangePin(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    const np = String(req.newPin || '').trim();
+    if (!/^[A-Za-z0-9]{4,12}$/.test(np)) return fail_('The new PIN must be 4-12 characters (letters or digits).');
+    return withLock_(function () {
+      writeSetting_('adminPin', np);
+      return adminState_(np);
+    });
+  });
+}
+
+function adminState_(pin) {
+  const s = readSettings_();
+  const now = nowInfo_();
+  const list = readBookings_()
+    .filter(function (b) { return isActive_(b) && isUpcoming_(b, now); })
+    .sort(function (a, b) { return a.date === b.date ? a.start - b.start : (a.date < b.date ? -1 : 1); })
+    .map(function (b) {
+      return {
+        id: b.id, date: b.date, dow: dowOf_(b.date), start: b.start, end: b.end,
+        room: b.room, name: b.name, canCancel: true
+      };
+    });
+  return {
+    ok: true,
+    pin: pin,
+    settings: { floorHours: s.floorHours, blockedRaw: s.blockedRaw },
+    bookings: list
+  };
+}
+
+/** Returns null when the PIN is correct, otherwise an error response. */
+function adminGuard_(pin) {
+  if (isLocked_('f_admin', CONFIG.FAIL_LIMIT_ADMIN)) return fail_(tooManyMsg_());
+  const current = readSettings_().adminPin;
+  if (!current) {
+    return fail_('The admin PIN is not set up yet. In the Apps Script editor, add the script property ' + CONFIG.PIN_PROPERTY + '.');
+  }
+  if (String(pin == null ? '' : pin) === current) {
+    clearFails_('f_admin');
+    return null;
+  }
+  addFail_('f_admin');
+  return fail_('Incorrect admin PIN.');
+}
+
+// ---------------------------------------------------------------------------
 // Schedule builder
 // ---------------------------------------------------------------------------
 
