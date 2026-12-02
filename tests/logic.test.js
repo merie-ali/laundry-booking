@@ -77,7 +77,11 @@ console.log('Booking and allowance (2-hour mode)');
     const r = ctx.bookSlot({ room: '218', name: '  omar   HASSAN ', date: '2026-11-25', start: 21 });
     assert.ok(!r.ok); assert.match(r.error, /already booked a slot this week/);
   });
-  t('roommate (different name) can book the 2nd slot of the room', () => assert.ok(ctx.bookSlot({ room: '215', name: 'سعيد', date: '2026-11-25', start: 11 }).ok));
+  t('name match ignores the word order', () => {
+    const r = ctx.bookSlot({ room: '218', name: 'Hassan Omar', date: '2026-11-25', start: 21 });
+    assert.ok(!r.ok); assert.match(r.error, /already booked a slot this week/);
+  });
+  t('roommate (different name) can book the 2nd slot of the room',() => assert.ok(ctx.bookSlot({ room: '215', name: 'سعيد', date: '2026-11-25', start: 11 }).ok));
   t('a third booking for the room is refused (room allowance)', () => {
     const r = ctx.bookSlot({ room: '215', name: 'نور', date: '2026-11-26', start: 9 });
     assert.ok(!r.ok); assert.match(r.error, /allowance/);

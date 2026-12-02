@@ -601,7 +601,7 @@ function cleanName_(v) {
 
 /**
  * Key used to compare names: case-insensitive, and tolerant of Arabic diacritics,
- * tatweel, alef variants, alef maksura and teh marbuta.
+ * tatweel, alef variants, alef maksura and teh marbuta. Word order does not matter.
  */
 function nameKey_(s) {
   return cleanName_(s).toLowerCase()
@@ -609,7 +609,7 @@ function nameKey_(s) {
     .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
     .replace(/\u0649/g, '\u064A')
     .replace(/\u0629/g, '\u0647')
-    .replace(/\s+/g, ' ');
+    .split(/\s+/).filter(Boolean).sort().join(' ');
 }
 
 /**
