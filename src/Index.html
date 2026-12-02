@@ -255,5 +255,111 @@ button{cursor:pointer;border:0;background:none}
 </style>
 </head>
 <body>
+
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2.5" width="16" height="19" rx="3.2"/><circle cx="12" cy="13.5" r="4.6"/><path d="M8.7 13.6c1.1-1 2.2 1 3.3 0s2.2 1 3.3 0"/><path d="M8 6h.01M11 6h5"/></svg>
+      </div>
+      <div>
+        <h1>Laundry Booking</h1>
+        <p id="siteName" hidden></p>
+      </div>
+    </div>
+    <button class="icon-btn" id="btnAdmin" aria-label="Admin">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <!-- Book a slot -->
+    <section id="viewBook">
+      <div class="roombar">
+        <div class="field">
+          <label for="gRoom">Your room</label>
+          <input class="num" id="gRoom" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="215">
+        </div>
+        <div class="rnote" id="roomNote"></div>
+      </div>
+      <div class="info" id="info"></div>
+      <div class="seg" id="weeks"></div>
+      <div class="days" id="days"></div>
+      <div class="day-title" id="dayTitle"></div>
+      <div class="slots" id="slots"></div>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>Available</span>
+        <span><i style="background:#46506a"></i>Booked</span>
+        <span><i style="background:var(--gold)"></i>Yours</span>
+      </div>
+    </section>
+
+    <!-- My bookings -->
+    <section id="viewMine" hidden>
+      <div class="card">
+        <h2>My bookings</h2>
+        <p class="hint">Enter your room number and name exactly as you used them when booking, to view or cancel your upcoming slots.</p>
+        <div class="row2">
+          <div class="field"><label for="mineRoom">Room</label><input class="num" id="mineRoom" inputmode="numeric" maxlength="3" autocomplete="off" placeholder="215"></div>
+          <div class="field"><label for="mineName">Name</label><input id="mineName" maxlength="40" autocomplete="off" placeholder="Your name"></div>
+        </div>
+        <div class="form-err" id="mineErr"></div>
+        <button class="btn primary" id="btnMine">View my bookings</button>
+      </div>
+      <div id="mineList"></div>
+    </section>
+  </main>
+</div>
+
+<nav class="tabbar">
+  <div class="in">
+    <button class="tab on" id="tabBook">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+      Book a slot
+    </button>
+    <button class="tab" id="tabMine">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m3.5 6 1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2"/></svg>
+      My bookings
+    </button>
+  </div>
+</nav>
+
+<!-- Booking confirmation dialog -->
+<div class="modal" id="mBook">
+  <div class="panel" role="dialog" aria-modal="true">
+    <div class="grab"></div>
+    <h2>Confirm booking</h2>
+    <p class="sum" id="bookSum"></p>
+    <div class="form-err" id="bookErr"></div>
+    <div class="field"><label for="bName">Your name</label><input id="bName" maxlength="40" autocomplete="off" placeholder="Full name"></div>
+    <p class="hint" id="bHint" style="margin:-2px 2px 12px"></p>
+    <label class="check"><input type="checkbox" id="bRemember" checked> Remember my details on this device</label>
+    <div class="btn-row">
+      <button class="btn primary" id="bGo">Confirm booking</button>
+      <button class="btn ghost" data-close>Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Generic confirmation dialog -->
+<div class="modal" id="mConfirm">
+  <div class="panel" role="alertdialog" aria-modal="true">
+    <div class="grab"></div>
+    <h2 id="cTitle">Confirm</h2>
+    <p class="hint" id="cText" style="margin-bottom:18px"></p>
+    <div class="btn-row">
+      <button class="btn danger" id="cYes">Yes, cancel</button>
+      <button class="btn ghost" id="cNo">Back</button>
+    </div>
+  </div>
+</div>
+
+<!-- Admin dialog -->
+<div class="modal" id="mAdmin">
+  <div class="panel" role="dialog" aria-modal="true" id="adminPanel"></div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
 </body>
 </html>
