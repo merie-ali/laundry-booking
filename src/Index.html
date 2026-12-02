@@ -775,6 +775,145 @@ button{cursor:pointer;border:0;background:none}
     });
   }
 
+  // ───────── Admin ─────────
+  $('#btnAdmin').addEventListener('click', function () {
+    if (state.admin) renderAdmin(); else renderAdminLogin();
+    openModal('#mAdmin');
+  });
+
+  function renderAdminLogin() {
+    $('#adminPanel').innerHTML =
+      '<div class="grab"></div><h2>Admin panel</h2><p class="hint">Enter the admin PIN to continue.</p>' +
+      '<div class="form-err" id="aErr"></div>' +
+      '<div class="field"><label for="aPin">Admin PIN</label><input class="num" id="aPin" type="password" autocomplete="off" placeholder="••••"></div>' +
+      '<div class="btn-row"><button class="btn primary" id="aGo">Sign in</button><button class="btn ghost" id="aClose">Close</button></div>';
+    $('#aClose').onclick = function () { closeModal('#mAdmin'); };
+    function go() {
+      var pin = $('#aPin').value;
+      if (!pin) return showErr('#aErr', 'Enter the PIN.');
+      setBusy(true, '#aGo', 'Verifying…');
+      api('adminLogin', pin).then(function (res) {
+        if (!res.ok) return showErr('#aErr', res.error);
+        state.admin = res; renderAdmin();
+      }).catch(function () { showErr('#aErr', NO_SERVER); })
+        .then(function () { setBusy(false, '#aGo', 'Sign in'); });
+    }
+    $('#aGo').onclick = go;
+    $('#aPin').onkeydown = function (e) { if (e.key === 'Enter') go(); };
+    setTimeout(function () { var p = $('#aPin'); if (p) p.focus(); }, 280);
+  }
+
+  function renderAdmin(note) {
+    var a = state.admin;
+    var fh = a.settings.floorHours.slice();   // working copy: slot length per floor, saved with "Save settings"
+    $('#adminPanel').innerHTML =
+      '<div class="grab"></div><h2>Admin panel</h2><p class="hint">Slot length per floor, blocked rooms and bookings management.</p>' +
+      '<div class="form-err" id="aErr"></div>' +
+
+      '<div class="card"><h3>Slot length per floor</h3>' +
+      '<p class="hint">2 hours: 1 slot per student, 2 per room weekly. 4 hours: 1 slot per room weekly. Changes apply to new bookings only; existing bookings keep their length. Each floor has its own laundry room, so the floors never affect one another.</p>' +
+      '<div class="floors" id="aFloors"></div>' +
+      '<div class="quick"><button class="btn ghost sm" id="aAll2">All 2 h</button><button class="btn ghost sm" id="aAll4">All 4 h</button></div>' +
+      '<div class="sumline" id="aSummary"></div></div>' +
+
+      '<div class="card"><h3>Blocked rooms</h3><p class="hint">Rooms listed here cannot book. Use 3-digit numbers (ground floor rooms start with 0, e.g. 005), separated by commas or new lines. Ranges such as 101-110 are allowed.</p>' +
+      '<div class="field" style="margin-bottom:0"><textarea class="num" id="aBlocked" placeholder="e.g. 005, 105, 301-305">' + esc(a.settings.blockedRaw) + '</textarea></div>' +
+      (note ? note : '') + '</div>' +
+      '<button class="btn primary" id="aSave" style="margin-bottom:14px">Save settings</button>' +
+
+      '<div class="card"><h3>Upcoming bookings <span style="color:var(--muted);font-weight:500;font-size:13px">(' + a.bookings.length + ')</span></h3>' +
+      '<div class="field search"><input id="aSearch" placeholder="Search by room or name" autocomplete="off"></div>' +
+      '<div id="aList"></div></div>' +
+
+      '<div class="card"><h3>Admin PIN</h3><div class="field"><label for="aNewPin">New PIN (4-12 characters)</label><input class="num" id="aNewPin" type="password" autocomplete="off"></div>' +
+      '<button class="btn ghost" id="aPinBtn">Change PIN</button></div>' +
+
+      '<div class="btn-row"><button class="btn ghost" id="aOut">Sign out</button><button class="btn ghost" id="aClose2">Close</button></div>';
+
+    // Normalize Arabic digits as the admin types (1:1 replacement keeps the caret in place)
+    $('#aBlocked').addEventListener('input', function () {
+      var el = this, n = normDigits(el.value);
+      if (n !== el.value) { var pos = el.selectionStart; el.value = n; el.setSelectionRange(pos, pos); }
+    });
+
+    function drawFloors() {
+      $('#aFloors').innerHTML = fh.map(function (h, f) {
+        return '<div class="frow"><div class="fl"><b>' + floorLabel(f) + '</b><small>Rooms ' + floorRooms(f) + '</small></div>' +
+          '<div class="mini" data-f="' + f + '">' +
+          '<button data-h="2" class="' + (h === 2 ? 'on' : '') + '">2 h</button>' +
+          '<button data-h="4" class="' + (h === 4 ? 'on' : '') + '">4 h</button></div></div>';
+      }).join('');
+      var parts = [2, 4].map(function (len) {
+        var names = [];
+        fh.forEach(function (h, f) { if (h === len) names.push(f === 0 ? 'Ground' : String(f)); });
+        return '<b>' + len + ' h:</b> ' + (names.length ? names.join(', ') : 'none');
+      });
+      $('#aSummary').innerHTML = parts.join(' &nbsp;·&nbsp; ');
+    }
+    drawFloors();
+    $('#aFloors').onclick = function (e) {
+      var b = e.target.closest ? e.target.closest('button[data-h]') : null;
+      if (!b) return;
+      fh[+b.parentNode.dataset.f] = +b.dataset.h;
+      drawFloors();
+    };
+    $('#aAll2').onclick = function () { fh = fh.map(function () { return 2; }); drawFloors(); };
+    $('#aAll4').onclick = function () { fh = fh.map(function () { return 4; }); drawFloors(); };
+
+    $('#aSave').onclick = function () {
+      setBusy(true, '#aSave', 'Saving…');
+      api('adminSaveSettings', { pin: a.pin, floorHours: fh, blockedRaw: $('#aBlocked').value }).then(function (res) {
+        if (!res.ok) return showErr('#aErr', res.error);
+        state.admin = res;
+        var n = '<div class="note-ok">Saved · blocked rooms: ' + res.blockedCount + '</div>';
+        if (res.ignored && res.ignored.length) n += '<div class="note-warn">Ignored invalid entries: <span>' + esc(res.ignored.join(', ')) + '</span></div>';
+        renderAdmin(n);
+        loadSchedule(false);
+        toast('Settings saved', 'ok');
+      }).catch(function () { showErr('#aErr', NO_SERVER); })
+        .then(function () { setBusy(false, '#aSave', 'Save settings'); });
+    };
+
+    function drawList() {
+      var q = normDigits($('#aSearch').value).trim().toLowerCase();
+      var rows = state.admin.bookings.filter(function (b) { return !q || b.room.indexOf(q) >= 0 || b.name.toLowerCase().indexOf(q) >= 0; });
+      $('#aList').innerHTML = rows.length ? rows.map(function (b) {
+        return '<div class="bk"><div class="d"><b>' + DOW_SHORT[b.dow] + '</b><span>' + dm(b.date) + '</span></div>' +
+          '<div class="m"><strong>' + range(b.start, b.end) + '</strong><small>Room ' + esc(b.room) + ' · ' + esc(b.name) + '</small></div>' +
+          '<button class="btn danger sm" data-id="' + esc(b.id) + '">Cancel</button></div>';
+      }).join('') : '<div class="empty" style="padding:18px">No bookings.</div>';
+      document.querySelectorAll('#aList [data-id]').forEach(function (btn) {
+        btn.onclick = function () {
+          var b = state.admin.bookings.filter(function (x) { return x.id === btn.dataset.id; })[0];
+          confirmDialog('Cancel booking', 'Cancel the booking for room ' + b.room + ' (' + b.name + ') on ' + DOW[b.dow] + ' ' + dm(b.date) + ', ' + range(b.start, b.end) + '?').then(function (yes) {
+            if (!yes) return;
+            api('adminCancel', { pin: state.admin.pin, id: b.id }).then(function (res) {
+              if (!res.ok) return toast(res.error, 'bad');
+              state.admin = res; renderAdmin(); loadSchedule(false); toast('Booking cancelled', 'ok');
+            }).catch(function () { toast(NO_SERVER, 'bad'); });
+          });
+        };
+      });
+    }
+    drawList();
+    $('#aSearch').oninput = drawList;
+
+    $('#aPinBtn').onclick = function () {
+      var np = $('#aNewPin').value.trim();
+      api('adminChangePin', { pin: a.pin, newPin: np }).then(function (res) {
+        if (!res.ok) return showErr('#aErr', res.error);
+        state.admin = res; renderAdmin(); toast('Admin PIN changed', 'ok');
+      }).catch(function () { showErr('#aErr', NO_SERVER); });
+    };
+    $('#aOut').onclick = function () { state.admin = null; closeModal('#mAdmin'); };
+    $('#aClose2').onclick = function () { closeModal('#mAdmin'); };
+  }
+
+  // ───────── Start ─────────
+  loadSaved();
+  if (validRoom(state.saved.room)) { state.room = state.saved.room; $('#gRoom').value = state.room; }
+  renderRoomNote();
+  loadSchedule(true);
 })();
 </script>
 </body>
