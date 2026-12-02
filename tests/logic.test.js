@@ -546,4 +546,71 @@ console.log('Resident verification: My bookings and cancel');
   });
 }
 
+console.log('Resident verification: admin');
+{
+  const { ctx, sheets } = createServer();
+  const pin = '1234';
+  const add = (room, name) => ctx.adminAddResident({ pin, room, name });
+  const update = (id, room, name) => ctx.adminUpdateResident({ pin, id, room, name });
+  const idOf = name => ctx.adminLogin(pin).residents.find(r => r.name === name).id;
+  const bookings = () => ctx.readBookings_().map(b => [b.room, b.name, b.status].join(':'));
+
+  t('the resident functions need the PIN', () => {
+    [ctx.adminAddResident({ room: '201', name: 'No Pin' }), ctx.adminUpdateResident({ pin: 'x', id: 'x' }), ctx.adminDeleteResident({ id: 'x' })].forEach(r => assert.ok(!r.ok));
+    assert.equal(ctx.readResidents_().length, 0);
+  });
+  t('adding a resident (Arabic digits accepted)', () => {
+    const r = add('٢٠١', 'Ali Ahmed');
+    assert.ok(r.ok, r.error); assert.deepEqual(r.residents.map(x => [x.room, x.name, x.source].join(':')), ['201:Ali Ahmed:admin']);
+  });
+  t('invalid room, short name, duplicate and third name are refused', () => {
+    assert.match(add('999', 'Some One').error, /Invalid room/);
+    assert.match(add('202', 'A').error, /at least 2/);
+    assert.match(add('201', 'ahmed ali').error, /already registered/);
+    assert.ok(add('201', 'Bilal Omar').ok);
+    assert.match(add('201', 'Third Person').error, /already has 2/);
+  });
+  t('update has the same validation', () => {
+    const id = idOf('Bilal Omar');
+    assert.match(update(id, '999', 'Bilal Omar').error, /Invalid room/);
+    assert.match(update(id, '201', 'B').error, /at least 2/);
+    assert.match(update(id, '201', 'Ali Ahmed').error, /already registered/);
+    assert.ok(add('305', 'Sami Nour').ok); assert.ok(add('305', 'Rami Said').ok);
+    assert.match(update(id, '305', 'Bilal Omar').error, /already has 2/);
+    assert.match(update('nope', '201', 'Bilal Omar').error, /does not exist/);
+  });
+  t('a move on the same floor takes the upcoming bookings along', () => {
+    assert.ok(ctx.bookSlot({ room: '201', name: 'Ali Ahmed', date: '2026-11-23', start: 7 }).ok);
+    const r = update(idOf('Ali Ahmed'), '210', 'Ali Ahmad');
+    assert.ok(r.ok, r.error); assert.equal(r.moved, 1); assert.equal(r.cancelled, 0);
+    assert.deepEqual(bookings(), ['210:Ali Ahmad:Active']);
+    assert.equal(ctx.getMyBookings({ room: '210', name: 'Ali Ahmad' }).bookings.length, 1);
+  });
+  t('a move to another floor cancels the upcoming bookings', () => {
+    const r = update(idOf('Ali Ahmad'), '110', 'Ali Ahmad');
+    assert.ok(r.ok, r.error); assert.equal(r.moved, 0); assert.equal(r.cancelled, 1);
+    assert.deepEqual(bookings(), ['210:Ali Ahmad:Cancelled']);
+  });
+  t('deleting a resident keeps their bookings', () => {
+    assert.ok(ctx.bookSlot({ room: '201', name: 'Bilal Omar', date: '2026-11-24', start: 7 }).ok);
+    const r = ctx.adminDeleteResident({ pin, id: idOf('Bilal Omar') });
+    assert.ok(r.ok); assert.ok(!r.residents.some(x => x.name === 'Bilal Omar'));
+    assert.equal(r.bookings.length, 1); assert.equal(r.bookings[0].name, 'Bilal Omar');
+  });
+  t('pasted rows get unique IDs when the panel loads, so they can be deleted', () => {
+    sheets['Residents'].data.push(['', '401', 'Pasted One'], ['same', '402', 'Pasted Two'], ['same', '403', 'Pasted Three']);
+    const list = ctx.adminLogin(pin).residents;
+    assert.ok(list.every(x => x.id)); assert.equal(new Set(list.map(x => x.id)).size, list.length);
+    const r = ctx.adminDeleteResident({ pin, id: idOf('Pasted Three') });
+    assert.ok(r.residents.some(x => x.name === 'Pasted Two')); assert.ok(!r.residents.some(x => x.name === 'Pasted Three'));
+  });
+  t('the registration mode is saved with the settings, and kept when omitted', () => {
+    const save = extra => ctx.adminSaveSettings(Object.assign({ pin, floorHours: [2, 2, 2, 2, 2], blockedRaw: '' }, extra));
+    assert.equal(save({ registration: 'closed' }).settings.registration, 'closed');
+    assert.equal(save({}).settings.registration, 'closed');
+    assert.ok(!save({ registration: 'maybe' }).ok);
+    assert.equal(save({ registration: 'open' }).settings.registration, 'open');
+  });
+}
+
 console.log(`\nDone: ${pass} tests passed` + (process.exitCode ? ' - there are failures' : ''));
