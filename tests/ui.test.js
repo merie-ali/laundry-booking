@@ -132,7 +132,12 @@ const assert = require('assert');
   await page.waitForSelector('#mConfirm.open');
   await page.click('#cYes');
   await page.waitForSelector('#mineList .empty');
-  ok('My bookings: list + cancel with confirmation'); await page.click('#tabBook');
+  ok('My bookings: list + cancel with confirmation');
+  await page.fill('#mineName', 'Some One'); await page.click('#btnMine');
+  await page.waitForFunction(() => /not registered for room 215/.test(document.querySelector('#mineErr').textContent));
+  assert.equal(await page.locator('#mineList .bk').count(), 0);
+  ok('My bookings: an unregistered name gets the generic refusal');
+  await page.click('#tabBook');
   await page.waitForFunction(() => document.querySelectorAll('#slots .slot.free').length === 7);   // Sara's slot is free again, Ali's remains
 
   // 6) admin: slot length per floor (A/B)

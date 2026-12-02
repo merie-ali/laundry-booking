@@ -353,7 +353,7 @@ console.log('My bookings and cancellation');
   const b = ctx.bookSlot({ room: '215', name: 'أحمد حسن', date: '2026-11-23', start: 7 });
   const id = ctx.getMyBookings({ room: '215', name: 'احمد حسن' }).bookings[0].id; // a different alef form
   t('name matching ignores the alef form', () => assert.ok(id));
-  t('a wrong name shows nothing', () => assert.equal(ctx.getMyBookings({ room: '215', name: 'محمد حسن' }).bookings.length, 0));
+  t('a wrong name is refused', () => { const r = ctx.getMyBookings({ room: '215', name: 'محمد حسن' }); assert.ok(!r.ok); assert.match(r.error, /not registered for room 215/); });
   t('cancelling with a wrong name is refused', () => assert.ok(!ctx.cancelMyBooking({ id, room: '215', name: 'محمد حسن' }).ok));
   t('cancelling with a wrong room is refused', () => assert.ok(!ctx.cancelMyBooking({ id, room: '216', name: 'أحمد حسن' }).ok));
   t('a valid cancellation frees the slot', () => {
@@ -511,6 +511,38 @@ console.log('Resident verification: booking');
     assert.match(book('Second Student', '2026-11-24').error, /one 4-hour slot per room/);
     assert.equal(ctx.readResidents_().length, 1);
     assert.ok(book('Second Student', '2026-12-01').ok);
+  });
+}
+
+console.log('Resident verification: My bookings and cancel');
+{
+  const { ctx, cacheStore } = createServer();
+  const book = (room, name, date) => ctx.bookSlot({ room, name, date, start: 7, confirmRegistration: true });
+  book('201', 'Ali Ahmed', '2026-11-23');
+  book('201', 'Bilal Omar', '2026-11-24');
+  const mine = ctx.getMyBookings({ room: '201', name: 'ahmed ali' });
+  t('a registered name sees only its own bookings', () => { assert.ok(mine.ok); assert.deepEqual(mine.bookings.map(b => b.date), ['2026-11-23']); });
+  const id = mine.bookings[0].id;
+  t('an unregistered name is refused with the generic message', () => {
+    [ctx.getMyBookings({ room: '201', name: 'Some One' }), ctx.cancelMyBooking({ id, room: '201', name: 'Some One' })]
+      .forEach(r => { assert.ok(!r.ok); assert.match(r.error, NOT_REGISTERED); });
+  });
+  t('a roommate cannot cancel the booking of the other student', () => {
+    const r = ctx.cancelMyBooking({ id, room: '201', name: 'Bilal Omar' });
+    assert.ok(!r.ok); assert.match(r.error, /does not match/);
+  });
+  t('a booking without a registered name cannot be opened', () => {
+    ctx.getResidentsSheet_().data.splice(1, 1);   // Ali is removed from the sheet
+    assert.ok(!ctx.getMyBookings({ room: '201', name: 'Ali Ahmed' }).ok);
+    assert.ok(!ctx.cancelMyBooking({ id, room: '201', name: 'Ali Ahmed' }).ok);
+  });
+  t('a room with no registered names is refused without counting towards a lockout', () => {
+    for (let i = 0; i < 12; i++) assert.match(ctx.getMyBookings({ room: '401', name: 'Some One' }).error, NOT_REGISTERED);
+    assert.equal(cacheStore.f_room_401, undefined);
+  });
+  t('repeated unregistered attempts lock the room', () => {
+    for (let i = 0; i < 8; i++) ctx.getMyBookings({ room: '201', name: 'Some One' });
+    assert.match(ctx.getMyBookings({ room: '201', name: 'Bilal Omar' }).error, /Too many/);
   });
 }
 

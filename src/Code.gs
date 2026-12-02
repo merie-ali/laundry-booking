@@ -177,7 +177,7 @@ function bookSlot(req) {
   });
 }
 
-/** Upcoming bookings of a room (requires room number + name): { room, name } */
+/** Upcoming bookings of a registered resident: { room, name } */
 function getMyBookings(req) {
   return safe_(function () {
     req = req || {};
@@ -188,19 +188,22 @@ function getMyBookings(req) {
     if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
 
     const now = nowInfo_();
-    const roomUpcoming = readBookings_().filter(function (b) {
-      return isActive_(b) && b.room === room && isUpcoming_(b, now);
+    const residents = readResidents_();
+    if (!findResident_(residents, room, name)) {
+      // Count a failed attempt only when the room has names that could be guessed
+      if (residentsOfRoom_(residents, room).length) addFail_('f_room_' + room);
+      return fail_(notRegisteredMsg_(room));
+    }
+    clearFails_('f_room_' + room);
+    const mine = readBookings_().filter(function (b) {
+      return isActive_(b) && b.room === room && nameKey_(b.name) === nameKey_(name) && isUpcoming_(b, now);
     });
-    const mine = roomUpcoming.filter(function (b) { return nameKey_(b.name) === nameKey_(name); });
-    // Count a failed attempt only when the room has bookings but the name matched none
-    if (roomUpcoming.length && !mine.length) addFail_('f_room_' + room);
-    else if (mine.length) clearFails_('f_room_' + room);
 
     return { ok: true, bookings: mine.map(function (b) { return publicBooking_(b, now); }) };
   });
 }
 
-/** Cancel a booking: { id, room, name } - room and name must match the booking. */
+/** Cancel a booking: { id, room, name } - a registered resident whose room and name match the booking. */
 function cancelMyBooking(req) {
   return safe_(function () {
     req = req || {};
@@ -210,6 +213,11 @@ function cancelMyBooking(req) {
     if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
 
     return withLock_(function () {
+      const residents = readResidents_();
+      if (!findResident_(residents, room, name)) {
+        if (residentsOfRoom_(residents, room).length) addFail_('f_room_' + room);
+        return fail_(notRegisteredMsg_(room));
+      }
       const now = nowInfo_();
       const b = readBookings_().filter(function (x) { return isActive_(x) && x.id === id; })[0];
       if (!b) return fail_('This booking does not exist or was already cancelled.');
