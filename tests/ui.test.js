@@ -165,6 +165,9 @@ const assert = require('assert');
   assert.match(await page.locator('.note-warn').innerText(), /999/);
   assert.match(await page.locator('#aSummary').innerText(), /4 h: 2, 3/);
   ok('admin: floors 2 and 3 set to 4h, the others stay 2h; blocked rooms (6), 999 ignored'); await shot('7-admin-saved');
+  await page.locator('#aList [data-id]').first().click();
+  await page.click('#cNo', { timeout: 3000 });   // the confirm dialog must be on top of the admin panel
+  ok('admin: the cancel confirmation opens above the admin panel');
   await page.click('#aClose2');
   await page.waitForFunction(() => document.querySelectorAll('#slots .slot').length === 4);
   assert.match(await page.locator('#roomNote').innerText(), /Floor 2 · 4-hour slots/);

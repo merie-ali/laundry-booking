@@ -206,6 +206,7 @@ button{cursor:pointer;border:0;background:none}
 /* ─── Modals ─── */
 .modal{position:fixed;inset:0;z-index:50;display:none;align-items:flex-end;justify-content:center;background:rgba(3,5,10,.66);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 .modal.open{display:flex}
+#mConfirm{z-index:60}   /* it can be opened from inside the admin dialog */
 .panel{
   width:100%;max-width:540px;max-height:92vh;overflow:auto;background:var(--card);border:1px solid var(--line2);
   border-bottom:0;border-radius:26px 26px 0 0;padding:22px 20px calc(22px + env(safe-area-inset-bottom));
