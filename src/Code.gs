@@ -35,6 +35,122 @@ const COL = { ID: 0, DATE: 1, DAY: 2, START: 3, END: 4, ROOM: 5, NAME: 6, CREATE
 const MSG_INVALID_ROOM = 'Invalid room number. Valid rooms: 001-044, 101-144, 201-244, 301-344, 401-444.';
 
 // ---------------------------------------------------------------------------
+// Storage (Google Sheets)
+// ---------------------------------------------------------------------------
+
+function getSS_() {
+  let ss = null;
+  try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { ss = null; }
+  if (ss) return ss;
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('SS_ID');
+  if (id) {
+    try { return SpreadsheetApp.openById(id); } catch (e) { /* fall through and create a new one */ }
+  }
+  ss = SpreadsheetApp.create('Laundry Booking');
+  props.setProperty('SS_ID', ss.getId());
+  return ss;
+}
+
+function getBookingsSheet_() {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(CONFIG.SHEET_BOOKINGS);
+  if (!sh) {
+    sh = ss.insertSheet(CONFIG.SHEET_BOOKINGS);
+    sh.getRange(1, 1, 1, 9).setValues([['ID', 'Date', 'Day', 'From (hour)', 'To (hour)', 'Room', 'Name', 'Booked at', 'Status']]);
+    sh.getRange(1, 1, 1, 9).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function getSettingsSheet_() {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(CONFIG.SHEET_SETTINGS);
+  if (!sh) {
+    sh = ss.insertSheet(CONFIG.SHEET_SETTINGS);
+    sh.getRange(1, 1, 1, 3).setValues([['Key', 'Value', 'Description']]);
+    sh.getRange(1, 1, 1, 3).setFontWeight('bold');
+    const rows = [
+      ['floorHours', '2,2,2,2,2', 'Slot length (2 or 4 hours) for floors 0,1,2,3,4 in order (floor 0 = rooms 001-044). Edit from the admin panel.'],
+      ['slotHours', '2', 'Fallback slot length (2 or 4) for a floor that has no valid entry in floorHours'],
+      ['blockedRaw', '', 'Rooms not allowed to book. Separate with commas or new lines; ranges like 101-110 are allowed.'],
+      ['adminPin', '', 'Admin panel PIN. Empty = use the ' + CONFIG.PIN_PROPERTY + ' script property. Set from the admin panel.']
+    ];
+    sh.getRange(2, 1, rows.length, 3).setNumberFormat('@').setValues(rows);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function readSettings_() {
+  const vals = getSettingsSheet_().getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < vals.length; i++) map[String(vals[i][0]).trim()] = vals[i][1];
+  const fallback = Number(map.slotHours) === 4 ? 4 : 2;
+  return {
+    floorHours: parseFloorHours_(map.floorHours, fallback),
+    blockedRaw: map.blockedRaw == null ? '' : String(map.blockedRaw),
+    adminPin: map.adminPin == null || String(map.adminPin) === '' ? propertyPin_() : String(map.adminPin)
+  };
+}
+
+/** Residence name from Script Properties (kept out of the public code). '' when not set. */
+function siteName_() {
+  const v = PropertiesService.getScriptProperties().getProperty(CONFIG.SITE_PROPERTY);
+  return v == null ? '' : String(v).trim().slice(0, 40);
+}
+
+/** The first admin PIN, kept in Script Properties (outside the code and the sheet). '' when not set. */
+function propertyPin_() {
+  const v = PropertiesService.getScriptProperties().getProperty(CONFIG.PIN_PROPERTY);
+  return v == null ? '' : String(v).trim();
+}
+
+function writeSetting_(key, value) {
+  const sh = getSettingsSheet_();
+  const last = sh.getLastRow();
+  const keys = last > 0 ? sh.getRange(1, 1, last, 1).getValues() : [];
+  for (let i = 1; i < keys.length; i++) {
+    if (String(keys[i][0]).trim() === key) {
+      sh.getRange(i + 1, 2).setNumberFormat('@').setValue(String(value));
+      return;
+    }
+  }
+  const r = last + 1;
+  sh.getRange(r, 1, 1, 2).setNumberFormat('@').setValues([[key, String(value)]]);
+}
+
+function readBookings_() {
+  const sh = getBookingsSheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const tz = getSS_().getSpreadsheetTimeZone();
+  const vals = sh.getRange(2, 1, last - 1, 9).getValues();
+  const out = [];
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    if (!r[COL.ID]) continue;
+    out.push({
+      row: i + 2,
+      id: String(r[COL.ID]),
+      // If someone edited a date cell by hand, Sheets may have converted it to a Date object
+      date: r[COL.DATE] instanceof Date ? Utilities.formatDate(r[COL.DATE], tz, 'yyyy-MM-dd') : String(r[COL.DATE]).trim(),
+      start: Number(r[COL.START]),
+      end: Number(r[COL.END]),
+      room: padRoom_(String(r[COL.ROOM]).trim()),
+      name: String(r[COL.NAME]),
+      status: String(r[COL.STATUS]).trim()
+    });
+  }
+  return out;
+}
+
+function setBookingStatus_(row, status) {
+  getBookingsSheet_().getRange(row, COL.STATUS + 1).setNumberFormat('@').setValue(status);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
