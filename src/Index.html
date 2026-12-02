@@ -234,6 +234,11 @@ button{cursor:pointer;border:0;background:none}
 .mini button{min-width:54px;padding:8px 12px;border-radius:9px;color:var(--muted);font-weight:700;font-size:13.5px;transition:.2s}
 .mini button.on{background:rgba(94,234,212,.14);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(94,234,212,.5)}
 .quick{display:flex;gap:8px;margin-top:10px}
+.res-list{max-height:300px;overflow-y:auto}
+.res-list .bk{gap:8px;padding:10px}
+.res-list .bk .d{min-width:44px;padding-inline-end:8px}
+.res-list .bk .m small{color:inherit;font-size:13.5px;white-space:normal;overflow-wrap:anywhere}
+.res-list .btn.sm{padding:7px 10px}
 .sumline{margin-top:10px;font-size:12.5px;color:var(--muted)}
 .sumline b{color:var(--text);font-weight:600}
 .warn{margin-bottom:14px;padding:11px 13px;border-radius:13px;background:rgba(242,200,121,.09);border:1px solid rgba(242,200,121,.35);color:var(--gold);font-size:13px}
@@ -469,10 +474,11 @@ button{cursor:pointer;border:0;background:none}
   });
 
   // Custom confirm dialog (the browser's confirm() is blocked inside the Apps Script iframe)
-  function confirmDialog(title, text) {
+  function confirmDialog(title, text, yesLabel) {
     return new Promise(function (resolve) {
       $('#cTitle').textContent = title;
       $('#cText').textContent = text;
+      $('#cYes').textContent = yesLabel || 'Yes, cancel';
       openModal('#mConfirm');
       function done(v) {
         $('#cYes').onclick = null; $('#cNo').onclick = null;
@@ -806,9 +812,19 @@ button{cursor:pointer;border:0;background:none}
 
   // ───────── Admin ─────────
   $('#btnAdmin').addEventListener('click', function () {
-    if (state.admin) renderAdmin(); else renderAdminLogin();
+    if (state.admin) refreshAdmin(); else renderAdminLogin();
     openModal('#mAdmin');
   });
+
+  // Students register and book while the page stays open, so reload the data each time the panel is reopened
+  function refreshAdmin() {
+    var pin = state.admin.pin;
+    $('#adminPanel').innerHTML = '<div class="grab"></div><h2>Admin panel</h2><p class="hint">Loading…</p>';
+    api('adminLogin', pin).then(function (res) {
+      if (!res.ok) { state.admin = null; renderAdminLogin(); return showErr('#aErr', res.error); }
+      state.admin = res; renderAdmin();
+    }).catch(function () { renderAdmin(); showErr('#aErr', NO_SERVER); });
+  }
 
   function renderAdminLogin() {
     $('#adminPanel').innerHTML =
@@ -832,11 +848,16 @@ button{cursor:pointer;border:0;background:none}
     setTimeout(function () { var p = $('#aPin'); if (p) p.focus(); }, 280);
   }
 
-  function renderAdmin(note) {
+  // draft = unsaved settings and search text to keep when the panel is redrawn after a resident change
+  function renderAdmin(note, draft) {
     var a = state.admin;
-    var fh = a.settings.floorHours.slice();   // working copy: slot length per floor, saved with "Save settings"
+    draft = draft || {};
+    var fh = (draft.floorHours || a.settings.floorHours).slice();   // working copy: slot length per floor, saved with "Save settings"
+    var reg = draft.registration || a.settings.registration;
+    var blocked = draft.blockedRaw != null ? draft.blockedRaw : a.settings.blockedRaw;
+    var editing = null;   // id of the resident being edited
     $('#adminPanel').innerHTML =
-      '<div class="grab"></div><h2>Admin panel</h2><p class="hint">Slot length per floor, blocked rooms and bookings management.</p>' +
+      '<div class="grab"></div><h2>Admin panel</h2><p class="hint">Slot length per floor, blocked rooms, residents and bookings management.</p>' +
       '<div class="form-err" id="aErr"></div>' +
 
       '<div class="card"><h3>Slot length per floor</h3>' +
@@ -846,8 +867,20 @@ button{cursor:pointer;border:0;background:none}
       '<div class="sumline" id="aSummary"></div></div>' +
 
       '<div class="card"><h3>Blocked rooms</h3><p class="hint">Rooms listed here cannot book. Use 3-digit numbers (ground floor rooms start with 0, e.g. 005), separated by commas or new lines. Ranges such as 101-110 are allowed.</p>' +
-      '<div class="field" style="margin-bottom:0"><textarea class="num" id="aBlocked" placeholder="e.g. 005, 105, 301-305">' + esc(a.settings.blockedRaw) + '</textarea></div>' +
+      '<div class="field" style="margin-bottom:0"><textarea class="num" id="aBlocked" placeholder="e.g. 005, 105, 301-305">' + esc(blocked) + '</textarea></div>' +
       (note ? note : '') + '</div>' +
+
+      '<div class="card"><h3>Residents <span id="aResCount" style="color:var(--muted);font-weight:500;font-size:13px">(' + a.residents.length + ')</span></h3>' +
+      '<p class="hint">Only registered names can book. Open: new students register at their first booking. Closed: only you can add names. The switch is applied with "Save settings"; changes to the list are saved at once.</p>' +
+      '<div class="frow" style="margin-bottom:12px"><div class="fl"><b>Registration</b></div>' +
+      '<div class="mini" id="aReg"><button data-reg="open">Open</button><button data-reg="closed">Closed</button></div></div>' +
+      '<div class="row2"><div class="field"><label for="aResRoom">Room</label><input class="num" id="aResRoom" inputmode="numeric" maxlength="3" autocomplete="off"></div>' +
+      '<div class="field"><label for="aResName">Full name</label><input id="aResName" maxlength="40" autocomplete="off"></div></div>' +
+      '<div class="form-err" id="aResErr"></div>' +
+      '<div class="quick" style="margin:0 0 12px"><button class="btn ghost sm" id="aResAdd">Add resident</button><button class="btn ghost sm" id="aResCancel" hidden>Stop editing</button></div>' +
+      '<div class="field search"><input id="aResSearch" placeholder="Search residents by room or name" autocomplete="off" value="' + esc(draft.search || '') + '"></div>' +
+      '<div class="res-list" id="aResList"></div></div>' +
+
       '<button class="btn primary" id="aSave" style="margin-bottom:14px">Save settings</button>' +
 
       '<div class="card"><h3>Upcoming bookings <span style="color:var(--muted);font-weight:500;font-size:13px">(' + a.bookings.length + ')</span></h3>' +
@@ -891,7 +924,7 @@ button{cursor:pointer;border:0;background:none}
 
     $('#aSave').onclick = function () {
       setBusy(true, '#aSave', 'Saving…');
-      api('adminSaveSettings', { pin: a.pin, floorHours: fh, blockedRaw: $('#aBlocked').value }).then(function (res) {
+      api('adminSaveSettings', { pin: a.pin, floorHours: fh, blockedRaw: $('#aBlocked').value, registration: reg }).then(function (res) {
         if (!res.ok) return showErr('#aErr', res.error);
         state.admin = res;
         var n = '<div class="note-ok">Saved · blocked rooms: ' + res.blockedCount + '</div>';
@@ -902,6 +935,91 @@ button{cursor:pointer;border:0;background:none}
       }).catch(function () { showErr('#aErr', NO_SERVER); })
         .then(function () { setBusy(false, '#aSave', 'Save settings'); });
     };
+
+    function drawReg() {
+      document.querySelectorAll('#aReg button').forEach(function (b) { b.className = b.dataset.reg === reg ? 'on' : ''; });
+    }
+    drawReg();
+    $('#aReg').onclick = function (e) {
+      var b = e.target.closest ? e.target.closest('button[data-reg]') : null;
+      if (!b) return;
+      reg = b.dataset.reg;
+      drawReg();
+    };
+
+    // Redraw the panel with fresh data after a resident change, keeping what is not saved yet
+    function afterResidentChange(res, message) {
+      var keep = { floorHours: fh, blockedRaw: $('#aBlocked').value, registration: reg, search: $('#aResSearch').value };
+      var scroll = $('#mAdmin .panel').scrollTop;
+      state.admin = res;
+      renderAdmin('', keep);
+      $('#mAdmin .panel').scrollTop = scroll;
+      loadSchedule(false);
+      toast(message, 'ok');
+    }
+
+    function stopEditing() {
+      editing = null;
+      $('#aResRoom').value = ''; $('#aResName').value = '';
+      $('#aResAdd').textContent = 'Add resident';
+      $('#aResCancel').hidden = true;
+      $('#aResErr').className = 'form-err';
+    }
+    $('#aResCancel').onclick = stopEditing;
+    bindRoomInput($('#aResRoom'));
+
+    $('#aResAdd').onclick = function () {
+      if (state.busy) return;
+      var id = editing, label = $('#aResAdd').textContent;
+      var req = { pin: a.pin, room: $('#aResRoom').value, name: cleanSpaces($('#aResName').value) };
+      if (id) req.id = id;
+      $('#aResErr').className = 'form-err';
+      setBusy(true, '#aResAdd', 'Saving…');
+      api(id ? 'adminUpdateResident' : 'adminAddResident', req).then(function (res) {
+        setBusy(false, '#aResAdd', label);
+        if (!res.ok) return showErr('#aResErr', res.error);
+        var msg = id ? 'Resident saved' : 'Resident added';
+        if (res.moved || res.cancelled) msg += ' · bookings moved: ' + res.moved + ', cancelled: ' + res.cancelled;
+        afterResidentChange(res, msg);
+      }).catch(function () { setBusy(false, '#aResAdd', label); showErr('#aResErr', NO_SERVER); });
+    };
+
+    function drawResidents() {
+      var q = normDigits($('#aResSearch').value).trim().toLowerCase();
+      var rows = state.admin.residents.filter(function (r) { return !q || r.room.indexOf(q) >= 0 || r.name.toLowerCase().indexOf(q) >= 0; });
+      $('#aResList').innerHTML = rows.length ? rows.map(function (r) {
+        return '<div class="bk"><div class="d"><b>' + esc(r.room) + '</b></div>' +
+          '<div class="m"><small>' + esc(r.name) + '</small></div>' +
+          '<button class="btn ghost sm" data-edit="' + esc(r.id) + '">Edit</button>' +
+          '<button class="btn danger sm" data-del="' + esc(r.id) + '">Delete</button></div>';
+      }).join('') : '<div class="empty" style="padding:18px">No residents.</div>';
+      function byId(id) { return state.admin.residents.filter(function (r) { return r.id === id; })[0]; }
+      document.querySelectorAll('#aResList [data-edit]').forEach(function (btn) {
+        btn.onclick = function () {
+          var r = byId(btn.dataset.edit);
+          stopEditing();
+          editing = r.id;
+          $('#aResRoom').value = r.room; $('#aResName').value = r.name;
+          $('#aResAdd').textContent = 'Save resident';
+          $('#aResCancel').hidden = false;
+          $('#aResName').focus();
+        };
+      });
+      document.querySelectorAll('#aResList [data-del]').forEach(function (btn) {
+        btn.onclick = function () {
+          var r = byId(btn.dataset.del);
+          confirmDialog('Delete resident', 'Delete ' + r.name + ' from room ' + r.room + '? Existing bookings are kept.', 'Yes, delete').then(function (yes) {
+            if (!yes) return;
+            api('adminDeleteResident', { pin: state.admin.pin, id: r.id }).then(function (res) {
+              if (!res.ok) return toast(res.error, 'bad');
+              afterResidentChange(res, 'Resident deleted');
+            }).catch(function () { toast(NO_SERVER, 'bad'); });
+          });
+        };
+      });
+    }
+    drawResidents();
+    $('#aResSearch').oninput = drawResidents;
 
     function drawList() {
       var q = normDigits($('#aSearch').value).trim().toLowerCase();

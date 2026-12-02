@@ -228,6 +228,54 @@ const assert = require('assert');
   ok('4h floor: one slot per room, a roommate is refused'); await shot('9c-4h-room-limit');
   await page.click('#mBook [data-close]');
 
+  // 10b) admin: residents card
+  const toastSays = re => page.waitForFunction(s => new RegExp(s).test(document.querySelector('#toast').textContent), re.source);
+  await page.click('#btnAdmin');
+  await page.waitForSelector('#aResList .bk');
+  const total = srv.ctx.readResidents_().length;
+  assert.equal(await page.locator('#aResList .bk').count(), total);
+  assert.equal(await page.locator('#aResCount').innerText(), '(' + total + ')');
+  await page.fill('#aBlocked', '212, 440');   // not saved yet: must survive the resident changes
+  await page.fill('#aResRoom', '٤١٠'); await page.fill('#aResName', 'Nora Salem'); await page.click('#aResAdd');
+  await toastSays(/Resident added/);
+  assert.equal(await page.locator('#aResList .bk').count(), total + 1);
+  assert.equal(await page.inputValue('#aBlocked'), '212, 440');
+  ok('admin: a resident is added and unsaved settings are kept'); await shot('11-residents');
+  await page.fill('#aResRoom', '410'); await page.fill('#aResName', 'salem nora'); await page.click('#aResAdd');
+  await page.waitForFunction(() => /already registered/.test(document.querySelector('#aResErr').textContent));
+  await page.fill('#aResSearch', 'ali ahmed');
+  assert.equal(await page.locator('#aResList .bk').count(), 1);
+  ok('admin: duplicates are refused and the residents can be searched');
+  await page.click('#aResList [data-edit]');
+  assert.equal(await page.inputValue('#aResName'), 'Ali Ahmed');
+  await page.fill('#aResRoom', '220'); await page.click('#aResAdd');
+  await toastSays(/bookings moved: 1, cancelled: 0/);
+  assert.match(await page.locator('#aResList').innerText(), /220[\s\S]*Ali Ahmed/);
+  ok('admin: editing a resident reports the moved bookings'); await noArabic('residents card');
+  await page.fill('#aResSearch', 'nora');
+  await page.click('#aResList [data-del]');
+  assert.equal(await page.locator('#cYes').innerText(), 'Yes, delete');
+  await page.click('#cYes');
+  await toastSays(/Resident deleted/);
+  assert.equal(await page.locator('#aResList .bk').count(), 0);
+  ok('admin: a resident is deleted after confirmation');
+  await page.click('#aReg button[data-reg="closed"]');
+  await page.click('#aSave');
+  await page.waitForSelector('.note-ok');
+  assert.equal(await page.locator('#aReg button.on').innerText(), 'Closed');
+  assert.equal(srv.ctx.readSettings_().registration, 'closed');
+  await page.click('#aClose2');
+  await page.fill('#gRoom', '430');
+  await page.waitForFunction(() => /Floor 4/.test(document.querySelector('#roomNote').textContent));
+  await page.locator('#slots .slot.free').first().click();
+  await page.fill('#bName', 'New Student'); await page.click('#bGo');
+  await page.waitForFunction(() => /not registered for room 430/.test(document.querySelector('#bookErr').textContent));
+  assert.equal(await page.locator('#mVerify.open').count(), 0);
+  ok('admin: with registration closed a new student is refused');
+  await page.click('#mBook [data-close]');
+  await page.fill('#gRoom', '201');
+  await page.waitForFunction(() => /Floor 2/.test(document.querySelector('#roomNote').textContent));
+
   // 11) the room is remembered on this device
   await page.reload();
   await page.waitForSelector('.slot.free, .slot.taken, .slot.mine');
