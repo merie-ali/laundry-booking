@@ -646,6 +646,135 @@ button{cursor:pointer;border:0;background:none}
     if (r) r.onclick = function () { loadSchedule(true); };
   }
 
+  // ───────── Booking ─────────
+  function openBooking(day, start) {
+    var h = state.data.slotHours;
+    state.pending = { room: state.room, date: day.date, start: start, dow: day.dow, hours: h };
+    $('#bookSum').innerHTML = '<b>Room ' + esc(state.room) + '</b> · ' + DOW[day.dow] + ', ' + dm(day.date) + ' · <span class="t">' + range(start, start + h) + '</span> · ' + durText(h);
+    $('#bName').value = state.saved.name || '';
+    $('#bHint').textContent = h === 4
+      ? 'Each room can book one slot per week.'
+      : 'Each student can book one slot per week. Please use the same name every time.';
+    $('#bookErr').className = 'form-err';
+    openModal('#mBook');
+    setTimeout(function () { $('#bName').focus(); }, 280);
+  }
+
+  function showErr(id, msg) { var e = $(id); e.textContent = msg; e.className = 'form-err show'; }
+
+  function bindRoomInput(el) {
+    el.addEventListener('input', function () { el.value = normDigits(el.value).replace(/\D/g, '').slice(0, 3); });
+  }
+  bindRoomInput($('#gRoom')); bindRoomInput($('#mineRoom'));
+
+  // Room field at the top of the booking screen: a valid room loads the slot grid for that room's floor
+  $('#gRoom').addEventListener('input', function () {
+    var v = $('#gRoom').value;
+    if (validRoom(v)) {
+      if (v !== state.room) {
+        state.room = v;
+        storeSaved(v, state.saved.name);
+        renderRoomNote();
+        loadSchedule(true);
+      }
+    } else {
+      var had = !!state.room;
+      state.room = '';
+      if (had) applyNoRoom(); else renderRoomNote();
+    }
+  });
+
+  function submitBooking() {
+    if (state.busy || !state.pending) return;
+    var p = state.pending;
+    var name = cleanSpaces($('#bName').value);
+    if (name.length < 2) return showErr('#bookErr', 'Please enter your name.');
+    $('#bookErr').className = 'form-err';
+
+    setBusy(true, '#bGo', 'Booking…');
+    api('bookSlot', { room: p.room, name: name, date: p.date, start: p.start }).then(function (res) {
+      if (!res.ok) {
+        showErr('#bookErr', res.error);
+        if (res.refresh) loadSchedule(false);
+        return;
+      }
+      if ($('#bRemember').checked) storeSaved(p.room, name); else storeSaved(p.room, '');
+      closeModal('#mBook');
+      schedSeq++;   // this schedule is newer than anything still in flight
+      applySchedule(res.schedule, false);
+      var b = res.booking;
+      toast('Booked ✓  ' + DOW[b.dow] + ' ' + dm(b.date) + ' · ' + range(b.start, b.end) + ' · Room ' + b.room, 'ok');
+    }).catch(function () {
+      showErr('#bookErr', NO_SERVER);
+    }).then(function () { setBusy(false, '#bGo', 'Confirm booking'); });
+  }
+  $('#bGo').addEventListener('click', submitBooking);
+  $('#bName').addEventListener('keydown', function (e) { if (e.key === 'Enter') submitBooking(); });
+
+  function setBusy(v, sel, txt) {
+    state.busy = v;
+    var b = $(sel);
+    if (b) { b.disabled = v; b.textContent = txt; }
+  }
+
+  // ───────── My bookings ─────────
+  function showTab(which) {
+    $('#viewBook').hidden = which !== 'book';
+    $('#viewMine').hidden = which !== 'mine';
+    $('#tabBook').classList.toggle('on', which === 'book');
+    $('#tabMine').classList.toggle('on', which === 'mine');
+    window.scrollTo(0, 0);
+    if (which === 'mine') {
+      if (!$('#mineRoom').value) $('#mineRoom').value = state.saved.room || '';
+      if (!$('#mineName').value) $('#mineName').value = state.saved.name || '';
+      if (validRoom($('#mineRoom').value) && cleanSpaces($('#mineName').value).length >= 2 && !$('#mineList').innerHTML) loadMine();
+    }
+  }
+  $('#tabBook').addEventListener('click', function () { showTab('book'); });
+  $('#tabMine').addEventListener('click', function () { showTab('mine'); });
+
+  function mineCreds() { return { room: normDigits($('#mineRoom').value).trim(), name: cleanSpaces($('#mineName').value) }; }
+
+  function loadMine() {
+    var c = mineCreds();
+    $('#mineErr').className = 'form-err';
+    if (!validRoom(c.room)) return showErr('#mineErr', 'Invalid room number.');
+    if (c.name.length < 2) return showErr('#mineErr', 'Please enter your name.');
+    setBusy(true, '#btnMine', 'Searching…');
+    api('getMyBookings', c).then(function (res) {
+      if (!res.ok) { $('#mineList').innerHTML = ''; return showErr('#mineErr', res.error); }
+      storeSaved(c.room, c.name);
+      renderMine(res.bookings);
+    }).catch(function () { showErr('#mineErr', NO_SERVER); })
+      .then(function () { setBusy(false, '#btnMine', 'View my bookings'); });
+  }
+  $('#btnMine').addEventListener('click', loadMine);
+
+  function renderMine(list) {
+    var box = $('#mineList');
+    if (!list.length) { box.innerHTML = '<div class="empty">No upcoming bookings for this room.</div>'; return; }
+    box.innerHTML = list.map(function (b) {
+      return '<div class="bk"><div class="d"><b>' + DOW_SHORT[b.dow] + '</b><span>' + dm(b.date) + '</span></div>' +
+        '<div class="m"><strong>' + range(b.start, b.end) + '</strong></div>' +
+        (b.canCancel ? '<button class="btn danger sm" data-cancel="' + esc(b.id) + '">Cancel</button>' : '<span class="tag">In progress</span>') + '</div>';
+    }).join('');
+    box.querySelectorAll('[data-cancel]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var b = list.filter(function (x) { return x.id === btn.dataset.cancel; })[0];
+        confirmDialog('Cancel booking', 'Cancel your booking on ' + DOW[b.dow] + ' ' + dm(b.date) + ' (' + range(b.start, b.end) + ')?').then(function (yes) {
+          if (!yes) return;
+          var c = mineCreds(); c.id = b.id;
+          api('cancelMyBooking', c).then(function (res) {
+            if (!res.ok) return toast(res.error, 'bad');
+            renderMine(res.bookings);
+            loadSchedule(false);
+            toast('Booking cancelled', 'ok');
+          }).catch(function () { toast(NO_SERVER, 'bad'); });
+        });
+      });
+    });
+  }
+
 })();
 </script>
 </body>
