@@ -153,6 +153,61 @@ function bookSlot(req) {
   });
 }
 
+/** Upcoming bookings of a room (requires room number + name): { room, name } */
+function getMyBookings(req) {
+  return safe_(function () {
+    req = req || {};
+    const room = normalizeDigits_(req.room).trim();
+    const name = cleanName_(req.name);
+    if (!isValidRoom_(room)) return fail_('Invalid room number.');
+    if (name.length < 2) return fail_('Please enter your name.');
+    if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
+
+    const now = nowInfo_();
+    const roomUpcoming = readBookings_().filter(function (b) {
+      return isActive_(b) && b.room === room && isUpcoming_(b, now);
+    });
+    const mine = roomUpcoming.filter(function (b) { return nameKey_(b.name) === nameKey_(name); });
+    // Count a failed attempt only when the room has bookings but the name matched none
+    if (roomUpcoming.length && !mine.length) addFail_('f_room_' + room);
+    else if (mine.length) clearFails_('f_room_' + room);
+
+    return { ok: true, bookings: mine.map(function (b) { return publicBooking_(b, now); }) };
+  });
+}
+
+/** Cancel a booking: { id, room, name } - room and name must match the booking. */
+function cancelMyBooking(req) {
+  return safe_(function () {
+    req = req || {};
+    const room = normalizeDigits_(req.room).trim();
+    const name = cleanName_(req.name);
+    const id = String(req.id || '');
+    if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
+
+    return withLock_(function () {
+      const now = nowInfo_();
+      const b = readBookings_().filter(function (x) { return isActive_(x) && x.id === id; })[0];
+      if (!b) return fail_('This booking does not exist or was already cancelled.');
+      if (b.room !== room || nameKey_(b.name) !== nameKey_(name)) {
+        addFail_('f_room_' + room);
+        return fail_('Room number or name does not match this booking.');
+      }
+      if (isPast_(b.date, b.start, now)) return fail_('A slot that has started or ended cannot be cancelled.');
+      setBookingStatus_(b.row, ST_CANCELLED);
+      clearFails_('f_room_' + room);
+
+      const mine = readBookings_().filter(function (x) {
+        return isActive_(x) && x.room === room && nameKey_(x.name) === nameKey_(name) && isUpcoming_(x, now);
+      });
+      return {
+        ok: true,
+        bookings: mine.map(function (x) { return publicBooking_(x, now); })
+      };
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Schedule builder
 // ---------------------------------------------------------------------------
