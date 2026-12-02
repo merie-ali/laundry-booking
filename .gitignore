@@ -1,0 +1,12 @@
+# Dependencies and test output
+node_modules/
+tests/shots/
+
+# clasp (Apps Script CLI): scriptId and login credentials stay local
+.clasp.json
+.clasprc.json
+
+# Local environment / editor noise
+.env
+.DS_Store
+*.log
