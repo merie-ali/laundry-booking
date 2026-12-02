@@ -1,0 +1,17 @@
+{
+  "name": "laundry-booking",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Laundry slot booking web app (Google Apps Script + Google Sheets) for a student dorm",
+  "scripts": {
+    "test": "npm run test:logic && npm run test:ui",
+    "test:logic": "node tests/logic.test.js",
+    "test:ui": "node tests/ui.test.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.48.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
