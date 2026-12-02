@@ -72,6 +72,87 @@ function getSchedule(req) {
   });
 }
 
+/** Book a slot: { room, name, date: 'yyyy-MM-dd', start: hour } */
+function bookSlot(req) {
+  return safe_(function () {
+    req = req || {};
+    const room = normalizeDigits_(req.room).trim();
+    const name = cleanName_(req.name);
+    const date = String(req.date || '');
+    const start = Number(req.start);
+
+    if (!isValidRoom_(room)) return fail_(MSG_INVALID_ROOM);
+    if (name.length < 2) return fail_('Please enter your name (at least 2 characters).');
+    if (!parseDate_(date)) return fail_('Invalid date.', true);
+
+    return withLock_(function () {
+      const settings = readSettings_();
+      const hours = hoursForRoom_(settings, room);   // slot length of this room's floor
+
+      if (parseBlocked_(settings.blockedRaw).set[room]) {
+        return fail_('Sorry, this room is not allowed to book laundry slots.');
+      }
+
+      const now = nowInfo_();
+      const ws0 = baseWeekStart_(now.today);
+      const windowEnd = addDays_(ws0, 7 * CONFIG.WEEKS_AHEAD);
+      if (date < ws0 || date >= windowEnd) return fail_('This date is outside the booking window.', true);
+      if (CONFIG.OFF_DAYS.indexOf(dowOf_(date)) >= 0) return fail_('Sunday is a day off. Bookings are not available.', true);
+      if (slotStarts_(hours).indexOf(start) < 0) return fail_('This slot does not match the slot length of your floor (' + hours + ' hours). The schedule has been refreshed.', true);
+      if (isPast_(date, start, now)) return fail_('This slot has already started or ended.', true);
+
+      const end = start + hours;
+      const active = readBookings_().filter(isActive_);
+
+      // Overlap check. Every floor has its own laundry room, so only bookings of the SAME floor can clash
+      // (this also covers bookings made earlier under a different slot length).
+      if (active.some(function (b) { return sameFloor_(b.room, room) && b.date === date && b.start < end && b.end > start; })) {
+        return fail_('This slot was just booked by someone else. Please choose another one.', true);
+      }
+
+      // Weekly limits (Monday-based weeks):
+      //  - room limit: WEEKLY_HOURS hours per room (one 4h slot, or two 2h slots)
+      //  - student limit: MAX_PER_PERSON_WEEK booking(s) per person; a person is identified by room + name
+      const wk = weekStart_(date);
+      const roomWeek = active.filter(function (b) { return b.room === room && weekStart_(b.date) === wk; });
+      const used = roomWeek.reduce(function (sum, b) { return sum + (b.end - b.start); }, 0);
+      const personKey = nameKey_(name);
+      const personCount = roomWeek.filter(function (b) { return nameKey_(b.name) === personKey; }).length;
+      const roomMsg = 'Room ' + room + ' has already used its weekly allowance (' + quotaText_(hours) + ').';
+
+      if (personCount >= CONFIG.MAX_PER_PERSON_WEEK) {
+        return fail_(hours === 4
+          ? roomMsg
+          : 'You have already booked a slot this week. Each student can book one slot per week.');
+      }
+      if (used + hours > CONFIG.WEEKLY_HOURS) return fail_(roomMsg);
+
+      const sh = getBookingsSheet_();
+      const row = sh.getLastRow() + 1;
+      const rng = sh.getRange(row, 1, 1, 9);
+      // Text format keeps dates/room numbers from being auto-converted by Sheets
+      rng.setNumberFormats([['@', '@', '@', '0', '0', '@', '@', '@', '@']]);
+      rng.setValues([[
+        Utilities.getUuid().replace(/-/g, '').slice(0, 8),
+        date,
+        DOW_EN[dowOf_(date)],
+        start,
+        end,
+        room,
+        name,
+        Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd HH:mm'),
+        ST_ACTIVE
+      ]]);
+
+      return {
+        ok: true,
+        booking: { date: date, dow: dowOf_(date), start: start, end: end, room: room },
+        schedule: buildSchedule_(room)
+      };
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Schedule builder
 // ---------------------------------------------------------------------------
