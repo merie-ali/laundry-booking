@@ -23,6 +23,8 @@ const CONFIG = {
   PIN_PROPERTY: 'ADMIN_PIN',  // Script property holding the first admin PIN (never put the PIN in code)
   SHEET_BOOKINGS: 'Bookings',
   SHEET_SETTINGS: 'Settings',
+  SHEET_RESIDENTS: 'Residents',
+  RESIDENTS_PER_ROOM: 2,      // Registered names per room (the sheet can be edited to exceed it)
   FAIL_LIMIT_USER: 8,         // Failed attempts per room before a temporary lockout
   FAIL_LIMIT_ADMIN: 5,        // Failed admin PIN attempts before a temporary lockout
   LOCK_SECONDS: 600           // Lockout duration (10 minutes)
@@ -32,6 +34,9 @@ const ST_ACTIVE = 'Active';
 const ST_CANCELLED = 'Cancelled';
 const DOW_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const COL = { ID: 0, DATE: 1, DAY: 2, START: 3, END: 4, ROOM: 5, NAME: 6, CREATED: 7, STATUS: 8 };
+const RES_COL = { ID: 0, ROOM: 1, NAME: 2, REGISTERED: 3, SOURCE: 4 };
+const SRC_STUDENT = 'student';
+const SRC_ADMIN = 'admin';
 const MSG_INVALID_ROOM = 'Invalid room number. Valid rooms: 001-044, 101-144, 201-244, 301-344, 401-444.';
 
 // ---------------------------------------------------------------------------
@@ -48,6 +53,7 @@ function doGet() {
 function setupSheets() {
   getBookingsSheet_();
   getSettingsSheet_();
+  getResidentsSheet_();
   Logger.log('Ready: ' + getSS_().getUrl());
 }
 
@@ -72,7 +78,11 @@ function getSchedule(req) {
   });
 }
 
-/** Book a slot: { room, name, date: 'yyyy-MM-dd', start: hour } */
+/**
+ * Book a slot: { room, name, date: 'yyyy-MM-dd', start: hour, confirmRegistration? }
+ * The name must be registered for the room. A new student who can still register gets
+ * { ok: false, needsConfirmation: true, room, name } (nothing is saved) until confirmRegistration is true.
+ */
 function bookSlot(req) {
   return safe_(function () {
     req = req || {};
@@ -127,19 +137,33 @@ function bookSlot(req) {
       }
       if (used + hours > CONFIG.WEEKLY_HOURS) return fail_(roomMsg);
 
+      // Resident check comes last, so nobody confirms a registration for a slot that cannot be booked.
+      // No lockout here: anyone could lock a room out by failing on purpose.
+      const residents = readResidents_();
+      const resident = findResident_(residents, room, name);
+      if (!resident) {
+        if (settings.registration !== 'open' || residentsOfRoom_(residents, room).length >= CONFIG.RESIDENTS_PER_ROOM) {
+          return fail_(notRegisteredMsg_(room));
+        }
+        if (!isFullName_(name)) return fail_('Please enter your full name (first and last name).');
+        if (req.confirmRegistration !== true) return { ok: false, needsConfirmation: true, room: room, name: name };
+        addResident_(room, name, SRC_STUDENT);   // only reached when every booking check has passed
+      }
+      const bookedName = resident ? resident.name : name;
+
       const sh = getBookingsSheet_();
       const row = sh.getLastRow() + 1;
       const rng = sh.getRange(row, 1, 1, 9);
       // Text format keeps dates/room numbers from being auto-converted by Sheets
       rng.setNumberFormats([['@', '@', '@', '0', '0', '@', '@', '@', '@']]);
       rng.setValues([[
-        Utilities.getUuid().replace(/-/g, '').slice(0, 8),
+        newId_(),
         date,
         DOW_EN[dowOf_(date)],
         start,
         end,
         room,
-        name,
+        bookedName,
         Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd HH:mm'),
         ST_ACTIVE
       ]]);
@@ -153,7 +177,7 @@ function bookSlot(req) {
   });
 }
 
-/** Upcoming bookings of a room (requires room number + name): { room, name } */
+/** Upcoming bookings of a registered resident: { room, name } */
 function getMyBookings(req) {
   return safe_(function () {
     req = req || {};
@@ -164,19 +188,22 @@ function getMyBookings(req) {
     if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
 
     const now = nowInfo_();
-    const roomUpcoming = readBookings_().filter(function (b) {
-      return isActive_(b) && b.room === room && isUpcoming_(b, now);
+    const residents = readResidents_();
+    if (!findResident_(residents, room, name)) {
+      // Count a failed attempt only when the room has names that could be guessed
+      if (residentsOfRoom_(residents, room).length) addFail_('f_room_' + room);
+      return fail_(notRegisteredMsg_(room));
+    }
+    clearFails_('f_room_' + room);
+    const mine = readBookings_().filter(function (b) {
+      return isActive_(b) && b.room === room && nameKey_(b.name) === nameKey_(name) && isUpcoming_(b, now);
     });
-    const mine = roomUpcoming.filter(function (b) { return nameKey_(b.name) === nameKey_(name); });
-    // Count a failed attempt only when the room has bookings but the name matched none
-    if (roomUpcoming.length && !mine.length) addFail_('f_room_' + room);
-    else if (mine.length) clearFails_('f_room_' + room);
 
     return { ok: true, bookings: mine.map(function (b) { return publicBooking_(b, now); }) };
   });
 }
 
-/** Cancel a booking: { id, room, name } - room and name must match the booking. */
+/** Cancel a booking: { id, room, name } - a registered resident whose room and name match the booking. */
 function cancelMyBooking(req) {
   return safe_(function () {
     req = req || {};
@@ -186,6 +213,11 @@ function cancelMyBooking(req) {
     if (isLocked_('f_room_' + room, CONFIG.FAIL_LIMIT_USER)) return fail_(tooManyMsg_());
 
     return withLock_(function () {
+      const residents = readResidents_();
+      if (!findResident_(residents, room, name)) {
+        if (residentsOfRoom_(residents, room).length) addFail_('f_room_' + room);
+        return fail_(notRegisteredMsg_(room));
+      }
       const now = nowInfo_();
       const b = readBookings_().filter(function (x) { return isActive_(x) && x.id === id; })[0];
       if (!b) return fail_('This booking does not exist or was already cancelled.');
@@ -216,13 +248,14 @@ function adminLogin(pin) {
   return safe_(function () {
     const g = adminGuard_(pin);
     if (g) return g;
-    return adminState_(pin);
+    return withLock_(function () { return adminState_(pin); });   // may write missing resident IDs
   });
 }
 
 /**
- * { pin, floorHours: [h0, h1, h2, h3, h4], blockedRaw: 'text listing the blocked rooms' }
+ * { pin, floorHours: [h0, h1, h2, h3, h4], blockedRaw: 'text listing the blocked rooms', registration? }
  * floorHours[i] = slot length (2 or 4 hours) for floor i (floor 0 = rooms 001-044).
+ * registration = 'open' or 'closed'; when omitted the current mode is kept.
  */
 function adminSaveSettings(req) {
   return safe_(function () {
@@ -236,10 +269,13 @@ function adminSaveSettings(req) {
     }
     const raw = String(req.blockedRaw == null ? '' : req.blockedRaw).slice(0, 4000);
     const parsed = parseBlocked_(raw);
+    const reg = req.registration;
+    if (reg != null && reg !== 'open' && reg !== 'closed') return fail_('Registration must be open or closed.');
 
     return withLock_(function () {
       writeSetting_('floorHours', fh.join(','));
       writeSetting_('blockedRaw', raw);
+      if (reg != null) writeSetting_('registration', reg);
       const st = adminState_(req.pin);
       st.blockedCount = Object.keys(parsed.set).length;
       st.ignored = parsed.invalid;
@@ -263,6 +299,87 @@ function adminCancel(req) {
   });
 }
 
+/** { pin, room, name } */
+function adminAddResident(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    return withLock_(function () {
+      const v = checkResident_(req, readResidents_(), null);
+      if (v.error) return fail_(v.error);
+      addResident_(v.room, v.name, SRC_ADMIN);
+      return adminState_(req.pin);
+    });
+  });
+}
+
+/**
+ * { pin, id, room, name }. The resident's upcoming bookings follow the change on the same floor and are
+ * cancelled on a move to another floor (another laundry room). Returns the counts as moved / cancelled.
+ */
+function adminUpdateResident(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    return withLock_(function () {
+      ensureResidentIds_();
+      const residents = readResidents_();
+      const old = residentById_(residents, req.id);
+      if (!old) return fail_('This resident does not exist or was already deleted.');
+      const v = checkResident_(req, residents, old);
+      if (v.error) return fail_(v.error);
+      setResident_(old.row, v.room, v.name);
+
+      let moved = 0, cancelled = 0;
+      if (v.room !== old.room || v.name !== old.name) {
+        const now = nowInfo_();
+        readBookings_().filter(function (b) {
+          return isActive_(b) && isUpcoming_(b, now) && b.room === old.room && nameKey_(b.name) === nameKey_(old.name);
+        }).forEach(function (b) {
+          if (sameFloor_(old.room, v.room)) { setBookingResident_(b.row, v.room, v.name); moved++; }
+          else { setBookingStatus_(b.row, ST_CANCELLED); cancelled++; }
+        });
+      }
+      const st = adminState_(req.pin);
+      st.moved = moved;
+      st.cancelled = cancelled;
+      return st;
+    });
+  });
+}
+
+/** { pin, id }. The resident's bookings are kept; they can be cancelled from the bookings list. */
+function adminDeleteResident(req) {
+  return safe_(function () {
+    req = req || {};
+    const g = adminGuard_(req.pin);
+    if (g) return g;
+    return withLock_(function () {
+      ensureResidentIds_();
+      const r = residentById_(readResidents_(), req.id);
+      if (!r) return fail_('This resident does not exist or was already deleted.');
+      getResidentsSheet_().deleteRow(r.row);
+      return adminState_(req.pin);
+    });
+  });
+}
+
+/** Validates a resident entered in the panel. old = the entry being edited, or null when adding. */
+function checkResident_(req, residents, old) {
+  const room = normalizeDigits_(req.room).trim();
+  const name = cleanName_(req.name);
+  if (!isValidRoom_(room)) return { error: MSG_INVALID_ROOM };
+  if (name.length < 2) return { error: 'Please enter a name (at least 2 characters).' };
+  const others = residentsOfRoom_(residents, room).filter(function (r) { return !old || r.row !== old.row; });
+  if (findResident_(others, room, name)) return { error: 'This name is already registered for room ' + room + '.' };
+  if ((!old || old.room !== room) && others.length >= CONFIG.RESIDENTS_PER_ROOM) {
+    return { error: 'Room ' + room + ' already has ' + CONFIG.RESIDENTS_PER_ROOM + ' registered names.' };
+  }
+  return { room: room, name: name };
+}
+
 /** { pin, newPin } */
 function adminChangePin(req) {
   return safe_(function () {
@@ -278,8 +395,13 @@ function adminChangePin(req) {
   });
 }
 
+/** Everything the panel shows. Call it inside withLock_. */
 function adminState_(pin) {
+  ensureResidentIds_();
   const s = readSettings_();
+  const residents = readResidents_()
+    .sort(function (a, b) { return a.room === b.room ? a.row - b.row : (a.room < b.room ? -1 : 1); })
+    .map(function (r) { return { id: r.id, room: r.room, name: r.name, registered: r.registered, source: r.source }; });
   const now = nowInfo_();
   const list = readBookings_()
     .filter(function (b) { return isActive_(b) && isUpcoming_(b, now); })
@@ -293,7 +415,8 @@ function adminState_(pin) {
   return {
     ok: true,
     pin: pin,
-    settings: { floorHours: s.floorHours, blockedRaw: s.blockedRaw },
+    settings: { floorHours: s.floorHours, blockedRaw: s.blockedRaw, registration: s.registration },
+    residents: residents,   // only ever sent to an authenticated admin
     bookings: list
   };
 }
@@ -412,7 +535,8 @@ function getSettingsSheet_() {
       ['floorHours', '2,2,2,2,2', 'Slot length (2 or 4 hours) for floors 0,1,2,3,4 in order (floor 0 = rooms 001-044). Edit from the admin panel.'],
       ['slotHours', '2', 'Fallback slot length (2 or 4) for a floor that has no valid entry in floorHours'],
       ['blockedRaw', '', 'Rooms not allowed to book. Separate with commas or new lines; ranges like 101-110 are allowed.'],
-      ['adminPin', '', 'Admin panel PIN. Empty = use the ' + CONFIG.PIN_PROPERTY + ' script property. Set from the admin panel.']
+      ['adminPin', '', 'Admin panel PIN. Empty = use the ' + CONFIG.PIN_PROPERTY + ' script property. Set from the admin panel.'],
+      ['registration', 'open', 'open = new students register at their first booking; closed = only the admin adds names.']
     ];
     sh.getRange(2, 1, rows.length, 3).setNumberFormat('@').setValues(rows);
     sh.setFrozenRows(1);
@@ -428,7 +552,8 @@ function readSettings_() {
   return {
     floorHours: parseFloorHours_(map.floorHours, fallback),
     blockedRaw: map.blockedRaw == null ? '' : String(map.blockedRaw),
-    adminPin: map.adminPin == null || String(map.adminPin) === '' ? propertyPin_() : String(map.adminPin)
+    adminPin: map.adminPin == null || String(map.adminPin) === '' ? propertyPin_() : String(map.adminPin),
+    registration: String(map.registration == null ? '' : map.registration).trim().toLowerCase() === 'closed' ? 'closed' : 'open'
   };
 }
 
@@ -486,6 +611,74 @@ function readBookings_() {
 function setBookingStatus_(row, status) {
   getBookingsSheet_().getRange(row, COL.STATUS + 1).setNumberFormat('@').setValue(status);
 }
+
+function getResidentsSheet_() {
+  const ss = getSS_();
+  let sh = ss.getSheetByName(CONFIG.SHEET_RESIDENTS);
+  if (!sh) {
+    sh = ss.insertSheet(CONFIG.SHEET_RESIDENTS);
+    sh.getRange(1, 1, 1, 5).setValues([['ID', 'Room', 'Name', 'Registered', 'Source']]);
+    sh.getRange(1, 1, 1, 5).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+/** The admin may paste a roster into the sheet, so IDs and dates can be missing. */
+function readResidents_() {
+  const sh = getResidentsSheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  const tz = getSS_().getSpreadsheetTimeZone();
+  const vals = sh.getRange(2, 1, last - 1, 5).getValues();
+  const out = [];
+  for (let i = 0; i < vals.length; i++) {
+    const r = vals[i];
+    const room = padRoom_(normalizeDigits_(r[RES_COL.ROOM]).trim());
+    const name = cleanName_(r[RES_COL.NAME]);
+    if (!isValidRoom_(room) || !name) continue;
+    const reg = r[RES_COL.REGISTERED];
+    out.push({
+      row: i + 2,
+      id: String(r[RES_COL.ID]).trim(),
+      room: room,
+      name: name,
+      registered: reg instanceof Date ? Utilities.formatDate(reg, tz, 'yyyy-MM-dd HH:mm') : String(reg).trim(),
+      source: String(r[RES_COL.SOURCE]).trim() === SRC_STUDENT ? SRC_STUDENT : SRC_ADMIN
+    });
+  }
+  return out;
+}
+
+function addResident_(room, name, source) {
+  const sh = getResidentsSheet_();
+  const rng = sh.getRange(sh.getLastRow() + 1, 1, 1, 5);
+  rng.setNumberFormat('@');
+  rng.setValues([[newId_(), room, name, Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyy-MM-dd HH:mm'), source]]);
+}
+
+/** Gives rows pasted into the sheet (or copied, so duplicated) their own ID, so the panel can edit them. */
+function ensureResidentIds_() {
+  const seen = {};
+  readResidents_().forEach(function (r) {
+    let id = r.id;
+    if (!id || seen[id]) {
+      id = newId_();
+      getResidentsSheet_().getRange(r.row, RES_COL.ID + 1).setNumberFormat('@').setValue(id);
+    }
+    seen[id] = true;
+  });
+}
+
+function setResident_(row, room, name) {
+  getResidentsSheet_().getRange(row, RES_COL.ROOM + 1, 1, 2).setNumberFormat('@').setValues([[room, name]]);
+}
+
+function setBookingResident_(row, room, name) {
+  getBookingsSheet_().getRange(row, COL.ROOM + 1, 1, 2).setNumberFormat('@').setValues([[room, name]]);
+}
+
+function newId_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 8); }
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -601,7 +794,7 @@ function cleanName_(v) {
 
 /**
  * Key used to compare names: case-insensitive, and tolerant of Arabic diacritics,
- * tatweel, alef variants, alef maksura and teh marbuta.
+ * tatweel, alef variants, alef maksura and teh marbuta. Word order does not matter.
  */
 function nameKey_(s) {
   return cleanName_(s).toLowerCase()
@@ -609,7 +802,29 @@ function nameKey_(s) {
     .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
     .replace(/\u0649/g, '\u064A')
     .replace(/\u0629/g, '\u0647')
-    .replace(/\s+/g, ' ');
+    .split(/\s+/).filter(Boolean).sort().join(' ');
+}
+
+function residentsOfRoom_(residents, room) {
+  return residents.filter(function (r) { return r.room === room; });
+}
+
+/** The registered resident of a room matching a typed name, or null. */
+function findResident_(residents, room, name) {
+  const key = nameKey_(name);
+  return residentsOfRoom_(residents, room).filter(function (r) { return nameKey_(r.name) === key; })[0] || null;
+}
+
+/** Required when a student registers: at least a first and a last name. */
+function isFullName_(name) { return nameKey_(name).split(' ').length >= 2; }
+
+/** The same refusal for a full room, closed registration and a wrong name; registered names stay private. */
+function notRegisteredMsg_(room) {
+  return 'This name is not registered for room ' + room + '. Check the spelling of your full name, or ask the admin.';
+}
+
+function residentById_(residents, id) {
+  return residents.filter(function (r) { return r.id === String(id || ''); })[0] || null;
 }
 
 /**

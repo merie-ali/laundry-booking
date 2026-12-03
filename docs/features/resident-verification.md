@@ -1,6 +1,6 @@
 # Feature: resident verification (room + name registry)
 
-Status: designed, not implemented. Implement it on a `feature/resident-verification` branch, in small commits, with tests.
+Status: implemented.
 
 ## Problem
 
@@ -20,6 +20,7 @@ Accepted limitation (decided by the owner, for the sake of simplicity): someone 
 - The booking is stored with the **registered (canonical) name**, so the per-student limit can no longer be bypassed by typing variants.
 - Registered names are never shown to students. The refusal message is the same whether the room is full, registration is closed, or the name is simply wrong:
   `This name is not registered for room 201. Check the spelling of your full name, or ask the admin.`
+- Registering needs a full name (at least two words). Names added by the admin need 2+ characters.
 - Registration mode, a setting `registration` = `open` | `closed` (default `open`). When `closed`, only names added by the admin are accepted. The admin switches it in the panel (recommended: open during the first week, then close).
 - Blocked rooms cannot register or book (the blocked-room check runs before anything else about the resident).
 
@@ -59,7 +60,7 @@ The admin may also paste a roster straight into the sheet. Reading must tolerate
 
 New `Settings` row: `registration` (`open` by default).
 
-Existing bookings made before this feature stay valid. Their authors are registered at their next booking (with the verification dialog). Do not auto-import.
+Existing bookings are not carried over: when upgrading, the owner starts with an empty `Bookings` sheet (see the README), so every student registers with a first booking. Do not auto-import.
 
 ## Server changes (`src/Code.gs`)
 
@@ -89,7 +90,7 @@ Existing bookings made before this feature stay valid. Their authors are registe
 
 ## Tests to add
 
-Logic (`tests/logic.test.js`): first booking registers (only with confirmation); `needsConfirmation` has no side effects; a failed booking never registers; second name registers, third is refused; the same name in two rooms; word order and case do not matter; the booking is stored with the registered name; unregistered name is refused with the generic message (room full, registration closed, wrong name all alike); blocked rooms cannot register; `getMyBookings`/`cancelMyBooking` reject unregistered names; admin add/update/delete with all validations; update moves bookings on the same floor and cancels them across floors; the registry is never sent in `getSchedule`; legacy bookings still work; roster pasted in the sheet (rows without ID/date) is read correctly.
+Logic (`tests/logic.test.js`): first booking registers (only with confirmation); `needsConfirmation` has no side effects; a failed booking never registers; second name registers, third is refused; the same name in two rooms; word order and case do not matter; the booking is stored with the registered name; unregistered name is refused with the generic message (room full, registration closed, wrong name all alike); blocked rooms cannot register; `getMyBookings`/`cancelMyBooking` reject unregistered names; admin add/update/delete with all validations; update moves bookings on the same floor and cancels them across floors; the registry is never sent in `getSchedule`; a single-word name cannot register; roster pasted in the sheet (rows without ID/date) is read correctly.
 
 UI (`tests/ui.test.js`): the verification dialog appears for a new name and shows the room and name; "Go back" keeps the booking dialog; "Confirm and book" books; a known name books without the dialog; a refused name shows the generic message; the admin Residents card (add, search, edit, delete, open/closed switch).
 

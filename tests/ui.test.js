@@ -70,8 +70,20 @@ const assert = require('assert');
   assert.equal(await page.locator('#bRoom').count(), 0);
   assert.match(await page.locator('#bookSum').innerText(), /Room 215/);
   await shot('2-modal'); await noArabic('booking dialog');
+  assert.match(await page.locator('#bHint').innerText(), /Use your full name \(first and last name\)/);
   await page.fill('#bName', 'Ali Ahmed');
   await page.click('#bGo');
+  await page.waitForSelector('#mVerify.open');
+  assert.match(await page.locator('#mVerify').innerText(), /Please check your details[\s\S]*Room 215 · Ali Ahmed[\s\S]*locked to you/);
+  await shot('2b-verify'); await noArabic('verification dialog');
+  await page.click('#vNo');
+  await page.waitForSelector('#mVerify:not(.open)', { state: 'attached' });
+  assert.equal(await page.locator('#mBook.open').count(), 1);
+  assert.equal(srv.ctx.readResidents_().length, 0);
+  ok('a new name opens the verification dialog; "Go back" returns to the booking dialog');
+  await page.click('#bGo');
+  await page.waitForSelector('#mVerify.open');
+  await page.click('#vYes');
   await page.waitForSelector('.toast.show.ok');
   assert.match(await page.locator('#toast').innerText(), /Booked/);
   assert.equal(await page.locator('#slots .slot.mine').count(), 1);
@@ -84,6 +96,7 @@ const assert = require('assert');
   await page.waitForFunction(() => /already booked a slot this week/.test(document.querySelector('#bookErr').textContent));
   ok('2h floor: the same student cannot book a second slot'); await shot('4-quota');
   await page.fill('#bName', 'Sara Ahmed'); await page.click('#bGo');
+  await page.click('#mVerify.open #vYes');
   await page.waitForSelector('#mBook:not(.open)', { state: 'attached' });
   assert.match(await page.locator('#toast').innerText(), /Booked/);
   ok('2h floor: a roommate can book the room\'s second slot');
@@ -92,6 +105,23 @@ const assert = require('assert');
   await page.waitForFunction(() => /weekly allowance/.test(document.querySelector('#bookErr').textContent));
   ok('2h floor: a third booking for the room is refused'); await shot('4b-room-limit');
   await page.click('#mBook [data-close]');
+
+  // 4b) next week: a name that is not registered is refused, a registered one books straight away
+  await page.locator('#weeks .seg-btn').nth(1).click();
+  await page.locator('#slots .slot.free').nth(0).click();
+  await page.fill('#bName', 'Third Student'); await page.click('#bGo');
+  await page.waitForFunction(() => /not registered for room 215/.test(document.querySelector('#bookErr').textContent));
+  assert.equal(await page.locator('#mVerify.open').count(), 0);
+  ok('a name that is not registered gets the generic refusal');
+  await page.fill('#bName', 'ahmed ali'); await page.click('#bGo');
+  await page.waitForSelector('#mBook:not(.open)', { state: 'attached' });
+  assert.equal(await page.locator('#mVerify.open').count(), 0);
+  ok('a registered name books without the verification dialog');
+  srv.ctx.readBookings_().filter(b => b.date >= '2026-11-30').forEach(b => srv.ctx.setBookingStatus_(b.row, 'Cancelled'));   // keep the later steps simple
+  await page.locator('#weeks .seg-btn').nth(0).click();
+  await page.evaluate(() => localStorage.setItem('laundryBooking', JSON.stringify({ room: '215', name: 'Sara Ahmed' })));
+  await page.reload();
+  await page.waitForSelector('#slots .slot.mine');
 
   // 5) My bookings + cancel (saved identity is now "Sara Ahmed" in room 215)
   await page.click('#tabMine');
@@ -102,7 +132,12 @@ const assert = require('assert');
   await page.waitForSelector('#mConfirm.open');
   await page.click('#cYes');
   await page.waitForSelector('#mineList .empty');
-  ok('My bookings: list + cancel with confirmation'); await page.click('#tabBook');
+  ok('My bookings: list + cancel with confirmation');
+  await page.fill('#mineName', 'Some One'); await page.click('#btnMine');
+  await page.waitForFunction(() => /not registered for room 215/.test(document.querySelector('#mineErr').textContent));
+  assert.equal(await page.locator('#mineList .bk').count(), 0);
+  ok('My bookings: an unregistered name gets the generic refusal');
+  await page.click('#tabBook');
   await page.waitForFunction(() => document.querySelectorAll('#slots .slot.free').length === 7);   // Sara's slot is free again, Ali's remains
 
   // 6) admin: slot length per floor (A/B)
@@ -130,6 +165,9 @@ const assert = require('assert');
   assert.match(await page.locator('.note-warn').innerText(), /999/);
   assert.match(await page.locator('#aSummary').innerText(), /4 h: 2, 3/);
   ok('admin: floors 2 and 3 set to 4h, the others stay 2h; blocked rooms (6), 999 ignored'); await shot('7-admin-saved');
+  await page.locator('#aList [data-id]').first().click();
+  await page.click('#cNo', { timeout: 3000 });   // the confirm dialog must be on top of the admin panel
+  ok('admin: the cancel confirmation opens above the admin panel');
   await page.click('#aClose2');
   await page.waitForFunction(() => document.querySelectorAll('#slots .slot').length === 4);
   assert.match(await page.locator('#roomNote').innerText(), /Floor 2 · 4-hour slots/);
@@ -168,6 +206,7 @@ const assert = require('assert');
   assert.match(await page.locator('#roomNote').innerText(), /Ground floor · 2-hour slots/);
   await page.locator('#slots .slot.free').first().click();
   await page.fill('#bName', 'Ground Floor'); await page.click('#bGo');
+  await page.click('#mVerify.open #vYes');
   await page.waitForSelector('#mBook:not(.open)', { state: 'attached' });
   assert.match(await page.locator('#toast').innerText(), /Room 001/);
   assert.equal(await page.locator('#slots .slot.mine').count(), 1);
@@ -179,6 +218,7 @@ const assert = require('assert');
   await page.locator('#slots .slot.free').first().click();
   assert.match(await page.locator('#bookSum').innerText(), /4 hours/);
   await page.fill('#bName', 'Four Owner'); await page.click('#bGo');
+  await page.click('#mVerify.open #vYes');
   await page.waitForSelector('#mBook:not(.open)', { state: 'attached' });
   assert.match(await page.locator('#toast').innerText(), /Room 201/);
   await page.locator('#slots .slot.free').nth(0).click();
@@ -187,6 +227,54 @@ const assert = require('assert');
   await page.waitForFunction(() => /one 4-hour slot per room/.test(document.querySelector('#bookErr').textContent));
   ok('4h floor: one slot per room, a roommate is refused'); await shot('9c-4h-room-limit');
   await page.click('#mBook [data-close]');
+
+  // 10b) admin: residents card
+  const toastSays = re => page.waitForFunction(s => new RegExp(s).test(document.querySelector('#toast').textContent), re.source);
+  await page.click('#btnAdmin');
+  await page.waitForSelector('#aResList .bk');
+  const total = srv.ctx.readResidents_().length;
+  assert.equal(await page.locator('#aResList .bk').count(), total);
+  assert.equal(await page.locator('#aResCount').innerText(), '(' + total + ')');
+  await page.fill('#aBlocked', '212, 440');   // not saved yet: must survive the resident changes
+  await page.fill('#aResRoom', '٤١٠'); await page.fill('#aResName', 'Nora Salem'); await page.click('#aResAdd');
+  await toastSays(/Resident added/);
+  assert.equal(await page.locator('#aResList .bk').count(), total + 1);
+  assert.equal(await page.inputValue('#aBlocked'), '212, 440');
+  ok('admin: a resident is added and unsaved settings are kept'); await shot('11-residents');
+  await page.fill('#aResRoom', '410'); await page.fill('#aResName', 'salem nora'); await page.click('#aResAdd');
+  await page.waitForFunction(() => /already registered/.test(document.querySelector('#aResErr').textContent));
+  await page.fill('#aResSearch', 'ali ahmed');
+  assert.equal(await page.locator('#aResList .bk').count(), 1);
+  ok('admin: duplicates are refused and the residents can be searched');
+  await page.click('#aResList [data-edit]');
+  assert.equal(await page.inputValue('#aResName'), 'Ali Ahmed');
+  await page.fill('#aResRoom', '220'); await page.click('#aResAdd');
+  await toastSays(/bookings moved: 1, cancelled: 0/);
+  assert.match(await page.locator('#aResList').innerText(), /220[\s\S]*Ali Ahmed/);
+  ok('admin: editing a resident reports the moved bookings'); await noArabic('residents card');
+  await page.fill('#aResSearch', 'nora');
+  await page.click('#aResList [data-del]');
+  assert.equal(await page.locator('#cYes').innerText(), 'Yes, delete');
+  await page.click('#cYes');
+  await toastSays(/Resident deleted/);
+  assert.equal(await page.locator('#aResList .bk').count(), 0);
+  ok('admin: a resident is deleted after confirmation');
+  await page.click('#aReg button[data-reg="closed"]');
+  await page.click('#aSave');
+  await page.waitForSelector('.note-ok');
+  assert.equal(await page.locator('#aReg button.on').innerText(), 'Closed');
+  assert.equal(srv.ctx.readSettings_().registration, 'closed');
+  await page.click('#aClose2');
+  await page.fill('#gRoom', '430');
+  await page.waitForFunction(() => /Floor 4/.test(document.querySelector('#roomNote').textContent));
+  await page.locator('#slots .slot.free').first().click();
+  await page.fill('#bName', 'New Student'); await page.click('#bGo');
+  await page.waitForFunction(() => /not registered for room 430/.test(document.querySelector('#bookErr').textContent));
+  assert.equal(await page.locator('#mVerify.open').count(), 0);
+  ok('admin: with registration closed a new student is refused');
+  await page.click('#mBook [data-close]');
+  await page.fill('#gRoom', '201');
+  await page.waitForFunction(() => /Floor 2/.test(document.querySelector('#roomNote').textContent));
 
   // 11) the room is remembered on this device
   await page.reload();

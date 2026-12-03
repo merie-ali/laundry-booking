@@ -51,6 +51,7 @@ class Sheet {
   getRange(r, c, nr = 1, nc = 1) { return new Range(this, r, c, nr, nc); }
   getLastRow() { let last = 0; this.data.forEach((row, i) => { if (row && row.some(v => v !== '' && v !== undefined)) last = i + 1; }); return last; }
   getDataRange() { const lr = this.getLastRow(); const lc = Math.max(0, ...this.data.map(r => (r || []).length)); return new Range(this, 1, 1, lr, lc); }
+  deleteRow(r) { this.data.splice(r - 1, 1); this.fmt.splice(r - 1, 1); }
   setFrozenRows() {}
   setRightToLeft() {}
 }
