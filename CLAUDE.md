@@ -24,7 +24,7 @@ Run `npm test` before every commit. Set `CHROME_PATH` to use an existing Chrome/
 
 ## Business rules (current behaviour)
 
-- Open Monday-Saturday 07:00-23:00, closed on Sunday. Weeks start on Monday. Bookable window: the current week and the next (on a Sunday the window starts from the coming Monday). Time zone `Europe/Bucharest`.
+- Open Monday-Saturday 07:00-23:00, closed on Sunday. Weeks start on Monday. Bookable window: one week only (`WEEKS_AHEAD = 1`), Monday to Saturday; the next week opens on Sunday at 00:00. Time zone `Europe/Bucharest`.
 - Rooms: 001-044 (ground floor, leading zero), 101-144, 201-244, 301-344, 401-444. The floor is the first digit.
 - **Every floor has its own laundry room**, so bookings are independent per floor: a floor only sees, and can only clash with, its own bookings.
 - **Slot length is set per floor** by the admin (`floorHours` setting, e.g. `2,2,4,4,2`). This is an A/B test of 2-hour vs 4-hour slots. Fixed grids: 2h starts at 7, 9, ..., 21; 4h starts at 7, 11, 15, 19.

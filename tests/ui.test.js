@@ -42,7 +42,9 @@ const assert = require('assert');
   assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
   ok('document is lang=en dir=ltr');
   assert.equal(await page.locator('#weeks .seg-btn b').first().innerText(), 'Next week');
-  ok('Sunday: first bookable week labelled "Next week"');
+  assert.equal(await page.locator('#weeks .seg-btn').count(), 1);
+  assert.match(await page.locator('#info').innerText(), /next week opens on Sunday/);
+  ok('Sunday: only the coming week is shown, labelled "Next week"');
   await noArabic('home');
 
   // 1) no room yet: weeks and days are shown, slots wait for the room number
@@ -106,8 +108,11 @@ const assert = require('assert');
   ok('2h floor: a third booking for the room is refused'); await shot('4b-room-limit');
   await page.click('#mBook [data-close]');
 
-  // 4b) next week: a name that is not registered is refused, a registered one books straight away
-  await page.locator('#weeks .seg-btn').nth(1).click();
+  // 4b) a week later: a name that is not registered is refused, a registered one books straight away
+  const firstSunday = srv.clock.now;
+  srv.clock.now = new Date('2026-11-29T12:00:00Z');
+  await page.reload();
+  await page.waitForSelector('#slots .slot.free');
   await page.locator('#slots .slot.free').nth(0).click();
   await page.fill('#bName', 'Third Student'); await page.click('#bGo');
   await page.waitForFunction(() => /not registered for room 215/.test(document.querySelector('#bookErr').textContent));
@@ -118,7 +123,7 @@ const assert = require('assert');
   assert.equal(await page.locator('#mVerify.open').count(), 0);
   ok('a registered name books without the verification dialog');
   srv.ctx.readBookings_().filter(b => b.date >= '2026-11-30').forEach(b => srv.ctx.setBookingStatus_(b.row, 'Cancelled'));   // keep the later steps simple
-  await page.locator('#weeks .seg-btn').nth(0).click();
+  srv.clock.now = firstSunday;
   await page.evaluate(() => localStorage.setItem('laundryBooking', JSON.stringify({ room: '215', name: 'Sara Ahmed' })));
   await page.reload();
   await page.waitForSelector('#slots .slot.mine');

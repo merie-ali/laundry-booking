@@ -13,7 +13,7 @@ const CONFIG = {
   OPEN_HOUR: 7,               // Opening time (07:00)
   CLOSE_HOUR: 23,             // Closing time (23:00)
   OFF_DAYS: [0],              // Days off: 0 = Sunday
-  WEEKS_AHEAD: 2,             // Number of bookable weeks (current + next)
+  WEEKS_AHEAD: 1,             // Number of bookable weeks (1 = one week; the next one opens on Sunday)
   WEEKLY_HOURS: 4,            // Weekly allowance per ROOM in hours (one 4h slot, or two 2h slots)
   MAX_PER_PERSON_WEEK: 1,     // Bookings per STUDENT (room + name) per week
   MIN_FLOOR: 0,               // Floor 0 = ground floor (rooms 001-044)
@@ -761,7 +761,7 @@ function dowOf_(s) { return parseDate_(s).getUTCDay(); }
 /** Monday of the week containing the given date. */
 function weekStart_(s) { return addDays_(s, -((dowOf_(s) + 6) % 7)); }
 
-/** First bookable week: on Sunday (day off) the window starts tomorrow instead of the week that just ended. */
+/** First bookable week: on Sunday (day off) the coming week opens instead of the week that just ended. */
 function baseWeekStart_(today) {
   return dowOf_(today) === 0 ? addDays_(today, 1) : weekStart_(today);
 }

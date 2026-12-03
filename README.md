@@ -30,7 +30,7 @@ Start with an empty booking list, so that every student registers with a first b
 
 ## Using the app
 
-- **Book a slot:** type your room number at the top (the slot length depends on your floor), pick the week, the day and a slot, then enter your full name. At the first booking you are asked to confirm your room and name, which registers you. The room is remembered on the device.
+- **Book a slot:** type your room number at the top (the slot length depends on your floor), pick the day and a slot, then enter your full name. At the first booking you are asked to confirm your room and name, which registers you. The room is remembered on the device.
 - **My bookings:** enter your room number and registered name to see your upcoming slots or cancel them.
 - **Admin (gear icon):** log in with the PIN you set in the `ADMIN_PIN` script property. You can change it later from the panel (the new PIN is saved in the Settings tab, which then takes priority over the script property).
   - **Slot length per floor:** choose 2 hours or 4 hours separately for each floor (ground floor, 1, 2, 3, 4), or use *All 2 h* / *All 4 h*. This is what lets you run an A/B test, e.g. floors 1-2 on 2-hour slots and floors 3-4 on 4-hour slots.
@@ -41,7 +41,7 @@ Start with an empty booking list, so that every student registers with a first b
 ## Rules implemented
 
 - Open Monday to Saturday, 07:00 to 23:00. Closed on Sundays.
-- Weeks start on Monday. Bookings are open for the current week and the next one (on Sunday, the window starts from the coming Monday).
+- Weeks start on Monday. Only one week (Monday to Saturday) can be booked at a time: the next week opens on Sunday at 00:00.
 - Valid rooms: 001-044 (ground floor), 101-144, 201-244, 301-344 and 401-444.
 - The slot length is set **per floor** (2 or 4 hours). Slots are on a fixed grid: 2-hour slots start at 07, 09, ..., 21 and 4-hour slots at 07, 11, 15, 19. A 4-hour slot is exactly two 2-hour slots.
 - Weekly limits follow the mode of the room's floor:

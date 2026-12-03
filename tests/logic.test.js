@@ -9,6 +9,8 @@ function t(name, fn) {
 // The resident verification tests use createServer() directly.
 const confirming = m => { const raw = m.ctx.bookSlot; m.ctx.bookSlot = req => raw(Object.assign({ confirmRegistration: true }, req)); return m; };
 const S = () => confirming(createServer()); // the mock's "now": Sunday 2026-11-22 01:56, Bucharest time
+// Moves the clock to 12:00 UTC on the given Sunday, which opens the week that starts the next day
+const openWeekAfter = (m, sunday) => { m.clock.now = new Date(sunday + 'T12:00:00Z'); };
 
 console.log('Base schedule');
 {
@@ -16,16 +18,16 @@ console.log('Base schedule');
   const r0 = ctx.getSchedule();
   t('without a room: weeks and days but no slots (needsRoom)', () => {
     assert.ok(r0.ok); assert.equal(r0.needsRoom, true); assert.equal(r0.slotHours, null);
-    assert.equal(r0.weeks.length, 2); assert.ok(r0.weeks.every(w => w.days.every(d => d.slots.length === 0)));
+    assert.equal(r0.weeks.length, 1); assert.ok(r0.weeks.every(w => w.days.every(d => d.slots.length === 0)));
   });
   t('an invalid room is refused by getSchedule', () => { assert.ok(!ctx.getSchedule({ room: '999' }).ok); assert.ok(!ctx.getSchedule({ room: '15' }).ok); });
   const r = ctx.getSchedule({ room: '215' });
   t('ok', () => { assert.ok(r.ok); assert.equal(r.needsRoom, false); assert.equal(r.room, '215'); });
-  t('two weeks, 6 days each, no Sunday', () => {
-    assert.equal(r.weeks.length, 2);
-    r.weeks.forEach(w => { assert.equal(w.days.length, 6); assert.ok(w.days.every(d => d.dow !== 0)); });
+  t('one week of 6 days, no Sunday', () => {
+    assert.equal(r.weeks.length, 1);
+    assert.equal(r.weeks[0].days.length, 6); assert.ok(r.weeks[0].days.every(d => d.dow !== 0));
   });
-  t('on a Sunday the window starts from the coming Monday', () => { assert.equal(r.weeks[0].start, '2026-11-23'); assert.equal(r.weeks[1].start, '2026-11-30'); assert.equal(r.weeks[1].days[0].dow, 1); });
+  t('on a Sunday the coming week (Monday to Saturday) is open', () => { assert.equal(r.weeks[0].start, '2026-11-23'); assert.equal(r.weeks[0].end, '2026-11-28'); assert.equal(r.weeks[0].days[0].dow, 1); });
   t('2-hour mode: 8 slots from 07 to 23', () => {
     const s = r.weeks[0].days[0].slots;
     assert.equal(s.length, 8); assert.equal(s[0].start, 7); assert.equal(s[7].end, 23);
@@ -62,7 +64,7 @@ console.log('English sheet layout');
 
 console.log('Booking and allowance (2-hour mode)');
 {
-  const { ctx, sheets } = S();
+  const m = S(); const { ctx, sheets } = m;
   const b1 = ctx.bookSlot({ room: '215', name: 'علي حسن', date: '2026-11-23', start: 7 });
   t('successful booking', () => assert.ok(b1.ok, b1.error));
   t('shows as taken with the room number', () => {
@@ -94,8 +96,11 @@ console.log('Booking and allowance (2-hour mode)');
     assert.ok(!r.ok); assert.match(r.error, /already booked a slot this week/);
   });
   t('next week (Monday start) gives a fresh allowance to each student', () => {
-    assert.ok(ctx.bookSlot({ room: '215', name: 'علي حسن', date: '2026-11-30', start: 9 }).ok);
-    assert.ok(ctx.bookSlot({ room: '215', name: 'سعيد حسن', date: '2026-12-01', start: 9 }).ok);
+    const now = m.clock.now; openWeekAfter(m, '2026-11-29');
+    const a = ctx.bookSlot({ room: '215', name: 'علي حسن', date: '2026-11-30', start: 9 });
+    const b = ctx.bookSlot({ room: '215', name: 'سعيد حسن', date: '2026-12-01', start: 9 });
+    m.clock.now = now;
+    assert.ok(a.ok, a.error); assert.ok(b.ok, b.error);
   });
   t('Saturday counts in the same week as the Monday before it', () => {
     assert.ok(ctx.bookSlot({ room: '301', name: 'omar Test', date: '2026-11-28', start: 21 }).ok);   // Saturday
@@ -105,16 +110,32 @@ console.log('Booking and allowance (2-hour mode)');
   });
   t('Arabic digits are accepted for the room', () => assert.ok(ctx.bookSlot({ room: '٤٤٤', name: 'نور حسن', date: '2026-11-24', start: 7 }).ok));
   t('rooms outside the ranges are refused', () => ['000', '100', '145', '045', '501', '2150', '15', '5', 'abc', '', '244x'].forEach(r => assert.ok(!ctx.bookSlot({ room: r, name: 'x y', date: '2026-11-24', start: 9 }).ok, r)));
-  t('range boundaries are accepted', () => ['001', '044', '101', '144', '201', '244', '344', '401'].forEach((r, i) => assert.ok(ctx.bookSlot({ room: r, name: 'حد حسن', date: '2026-12-02', start: 7 + 2 * i }).ok, r)));
+  t('range boundaries are accepted', () => ['001', '044', '101', '144', '201', '244', '344', '401'].forEach((r, i) => assert.ok(ctx.bookSlot({ room: r, name: 'حد حسن', date: '2026-11-27', start: 7 + 2 * i }).ok, r)));
   t('Sunday is refused', () => assert.ok(!ctx.bookSlot({ room: '110', name: 'سامر حسن', date: '2026-11-29', start: 9 }).ok));
   t('the past is refused', () => assert.ok(!ctx.bookSlot({ room: '110', name: 'سامر حسن', date: '2026-11-20', start: 9 }).ok));
-  t('outside the two-week window is refused', () => assert.ok(!ctx.bookSlot({ room: '110', name: 'سامر حسن', date: '2026-12-07', start: 9 }).ok));
+  t('the following week is not open yet', () => assert.match(ctx.bookSlot({ room: '110', name: 'سامر حسن', date: '2026-11-30', start: 9 }).error, /outside the booking window/));
   t('an invalid start hour is refused', () => assert.ok(!ctx.bookSlot({ room: '110', name: 'سامر حسن', date: '2026-11-24', start: 8 }).ok));
   t('a too-short name is refused', () => assert.ok(!ctx.bookSlot({ room: '110', name: ' a ', date: '2026-11-24', start: 13 }).ok));
   t('formula injection in the name is neutralised', () => {
     ctx.bookSlot({ room: '120', name: '=HYPERLINK("x") Test', date: '2026-11-24', start: 15 });
     const rows = sheets['Bookings'].data; const last = rows[rows.length - 1];
     assert.ok(!/^[=+\-@]/.test(last[6]), last[6]);
+  });
+}
+
+console.log('Booking window');
+{
+  const m = confirming(createServer({ now: new Date('2026-11-23T06:00:00Z') }));  // Monday 08:00, Bucharest time
+  const week = () => m.ctx.getSchedule({ room: '130' }).weeks.map(w => w.start + '..' + w.end);
+  const book = date => m.ctx.bookSlot({ room: '130', name: 'Window Test', date, start: 21 });
+  t('Monday: only the current week is open', () => { assert.deepEqual(week(), ['2026-11-23..2026-11-28']); assert.ok(!book('2026-11-30').ok); });
+  t('Saturday 23:59: the next week is still closed', () => {
+    m.clock.now = new Date('2026-11-28T21:59:00Z');
+    assert.deepEqual(week(), ['2026-11-23..2026-11-28']); assert.ok(!book('2026-11-30').ok);
+  });
+  t('Sunday 00:00: the next week opens', () => {
+    m.clock.now = new Date('2026-11-28T22:00:00Z');
+    assert.deepEqual(week(), ['2026-11-30..2026-12-05']); const r = book('2026-11-30'); assert.ok(r.ok, r.error);
   });
 }
 
@@ -142,7 +163,12 @@ console.log('4-hour mode');
     const x = ctx.bookSlot({ room: '140', name: 'Different Student', date: '2026-11-24', start: 11 });
     assert.ok(!x.ok); assert.match(x.error, /allowance/); assert.match(x.error, /one 4-hour slot per room/);
   });
-  t('next week is fine', () => assert.ok(ctx.bookSlot({ room: '140', name: 'ريم حسن', date: '2026-12-01', start: 11 }).ok));
+  t('next week is fine', () => {
+    const now = m.clock.now; openWeekAfter(m, '2026-11-29');
+    const x = ctx.bookSlot({ room: '140', name: 'ريم حسن', date: '2026-12-01', start: 11 });
+    m.clock.now = now;
+    assert.ok(x.ok, x.error);
+  });
   t('a 4-hour booking blocks another room from the same period', () => assert.ok(!ctx.bookSlot({ room: '141', name: 'ليلى حسن', date: '2026-11-23', start: 7 }).ok));
   // switching the mode while a 2-hour booking exists: clashes use overlap, the allowance uses hours
   const m2 = S();
@@ -443,7 +469,7 @@ const NOT_REGISTERED = /This name is not registered for room \d{3}\. Check the s
 
 console.log('Resident verification: booking');
 {
-  const { ctx, sheets } = createServer();
+  const m = createServer(); const { ctx, sheets } = m;
   const book = (room, name, date, start, confirm) => ctx.bookSlot({ room, name, date, start, confirmRegistration: confirm });
   const residents = () => ctx.readResidents_().map(r => r.room + ':' + r.name);
   const bookings = () => ctx.readBookings_();
@@ -468,38 +494,41 @@ console.log('Resident verification: booking');
     assert.deepEqual(residents(), ['201:Ali Ahmed']);
   });
   t('a known name books without confirmation; word order and case do not matter', () => {
+    openWeekAfter(m, '2026-11-29');
     const r = book('201', 'ahmed  ALI', '2026-11-30', 7);
     assert.ok(r.ok, r.error);
   });
   t('the booking is stored under the registered name', () => assert.deepEqual(bookings().map(b => b.name), ['Ali Ahmed', 'Ali Ahmed']));
   t('both students of a room can book one 2h slot each; a third name is refused', () => {
-    assert.ok(book('201', 'Bilal Omar', '2026-11-24', 7, true).ok);
-    const r = book('201', 'Third Person', '2026-12-04', 7, true);
+    assert.ok(book('201', 'Bilal Omar', '2026-12-01', 7, true).ok);
+    openWeekAfter(m, '2026-12-06');   // a week in which the room still has its full allowance
+    const r = book('201', 'Third Person', '2026-12-11', 7, true);
     assert.ok(!r.ok); assert.ok(!r.needsConfirmation); assert.match(r.error, NOT_REGISTERED);
     assert.deepEqual(residents(), ['201:Ali Ahmed', '201:Bilal Omar']);
   });
   t('the same name can register in another room', () => {
-    assert.ok(book('305', 'Ali Ahmed', '2026-11-24', 7, true).ok);
+    assert.ok(book('305', 'Ali Ahmed', '2026-12-08', 7, true).ok);
     assert.deepEqual(residents(), ['201:Ali Ahmed', '201:Bilal Omar', '305:Ali Ahmed']);
   });
   t('closed registration refuses new names with the same message and keeps known names working', () => {
+    openWeekAfter(m, '2026-12-13');
     sheets['Settings'].data.find(r => r[0] === 'registration')[1] = 'closed';
-    const closed = book('202', 'New Student', '2026-11-25', 7, true);
-    const wrong = book('305', 'Wrong Name', '2026-11-25', 9, true);
-    const full = book('201', 'Third Person', '2026-12-04', 9, true);
+    const closed = book('202', 'New Student', '2026-12-16', 7, true);
+    const wrong = book('305', 'Wrong Name', '2026-12-16', 9, true);
+    const full = book('201', 'Third Person', '2026-12-18', 9, true);
     [closed, wrong, full].forEach(r => { assert.ok(!r.ok); assert.ok(!r.needsConfirmation); assert.match(r.error, NOT_REGISTERED); });
     assert.equal(closed.error.replace('202', ''), full.error.replace('201', ''));
-    assert.ok(book('305', 'Ali Ahmed', '2026-12-01', 7).ok);
+    assert.ok(book('305', 'Ali Ahmed', '2026-12-15', 7).ok);
   });
-  t('refusals never reveal registered names', () => assert.ok(!/Ali|Bilal/.test(book('201', 'Third Person', '2026-12-04', 9).error)));
+  t('refusals never reveal registered names', () => assert.ok(!/Ali|Bilal/.test(book('201', 'Third Person', '2026-12-18', 9).error)));
   t('repeated refusals never lock bookSlot', () => {
-    for (let i = 0; i < 20; i++) book('201', 'Third Person', '2026-12-04', 9);
-    assert.ok(book('201', 'Bilal Omar', '2026-12-04', 9).ok);
+    for (let i = 0; i < 20; i++) book('201', 'Third Person', '2026-12-18', 9);
+    assert.ok(book('201', 'Bilal Omar', '2026-12-18', 9).ok);
   });
   t('the registry is never sent with the schedule', () => assert.ok(!/Ahmed|Bilal|resident/i.test(JSON.stringify(ctx.getSchedule({ room: '201' })))));
 }
 {
-  const { ctx } = createServer();
+  const m = createServer(); const { ctx } = m;
   ctx.adminSaveSettings({ pin: '1234', floorHours: [4, 4, 4, 4, 4], blockedRaw: '102' });
   t('a blocked room cannot register', () => {
     const r = ctx.bookSlot({ room: '102', name: 'Blocked Person', date: '2026-11-23', start: 7, confirmRegistration: true });
@@ -510,6 +539,7 @@ console.log('Resident verification: booking');
     assert.ok(book('First Student', '2026-11-23').ok);
     assert.match(book('Second Student', '2026-11-24').error, /one 4-hour slot per room/);
     assert.equal(ctx.readResidents_().length, 1);
+    openWeekAfter(m, '2026-11-29');
     assert.ok(book('Second Student', '2026-12-01').ok);
   });
 }
