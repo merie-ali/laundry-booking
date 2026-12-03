@@ -90,7 +90,7 @@ button{cursor:pointer;border:0;background:none}
 .rnote.bad{color:#ffb3bd}
 
 /* ─── Week / day pickers ─── */
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:12px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:6px;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:12px}
 .seg-btn{padding:9px 6px;border-radius:12px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:1px;transition:.2s}
 .seg-btn b{font-size:14px;font-weight:700}
 .seg-btn small{font-size:11.5px;opacity:.8}
@@ -592,7 +592,7 @@ button{cursor:pointer;border:0;background:none}
         : 'Each student can book one 2-hour slot per week (two per room).';
     }
     $('#info').innerHTML = '<div class="chips">' + html + '</div>' +
-      '<small>' + rule + ' Weeks start on Monday, and limits reset every Monday.</small>';
+      '<small>' + rule + ' You can book one week, Monday to Saturday. The next week opens on Sunday.</small>';
   }
 
   function renderWeeks() {
